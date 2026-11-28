@@ -1,0 +1,12 @@
+Ready-made models (Shapes panel → Heads & animals). Meshes from the odedstein-meshes
+collection (https://github.com/odedstein/meshes); converted to RoboForge's axes, smoothed
+where low-detail, scaled, and the Female head cut flat under the chin.
+
+- Female head: bust of Nefertiti, scanned by Nora Al-Badri and Jan Nikolai Nelles (2016),
+  released into the public domain.
+- Cat: by billyd (thingiverse.com/thing:1565405), remeshed by Oded Stein. CC BY 4.0.
+- Cow: "Spot" by Keenan Crane. Public domain.
+- Koala: by YahooJAPAN (thingiverse.com/thing:182225), remeshed by Oded Stein. CC BY 3.0.
+- Penguin: by Oded Stein. CC BY 4.0.
+- Fish: "Blub" by Keenan Crane. Public domain.
+- Goat head: by hugoelec (thingiverse.com/thing:42256), remeshed by Oded Stein. CC BY 3.0.

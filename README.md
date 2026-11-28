@@ -161,4 +161,6 @@ MIT. Uses egui/eframe, boolmesh, transform-gizmo, and the Ubuntu and Hack fonts
 
 ## Credits
 
+The Heads & animals models are credited in `assets/models/CREDITS.txt` (public domain, CC BY 3.0 and CC BY 4.0).
+
 The Head shape is made from "Infinite, 3D Head Scan" by Lee Perry-Smith (Infinite-Realities, http://www.ir-ltd.net/), licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); changes: smoothed, neck removed, flat base added, scaled. See `assets/head_scan_LICENSE.txt`.

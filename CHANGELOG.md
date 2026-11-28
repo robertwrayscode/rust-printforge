@@ -2,6 +2,12 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.12.0 — 2026-11-28
+- New **Heads & animals** section in Shapes: Male head, **Female head** (Nefertiti bust,
+  neck cut off with a flat base), **Cat, Cow, Koala, Penguin, Fish, Goat head**. Each can be
+  resized, coloured and reshaped with Sculpt and Raise/Sink. Credits are shown in the
+  Inspector and listed in assets/models/CREDITS.txt.
+
 ## 1.11.1 — 2026-11-28
 - **Head** is now realistic: made from a real head scan, smoothed, with the neck cut off and
   a flat base under the jaw so it stands and prints without supports (about 55 mm tall).

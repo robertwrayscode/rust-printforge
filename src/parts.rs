@@ -2030,6 +2030,113 @@ fn build_head() -> Mesh {
     m
 }
 
+// ------------------------------------------------------------------ ready-made models
+
+/// Ready-made models: (key, name, size of the longest side in mm, credit).
+pub const MODELS: [(&str, &str, f64, &str); 7] = [
+    ("nefertiti", "Female head", 70.0, "Bust of Nefertiti, scanned by Nora Al-Badri and Jan Nikolai Nelles (2016), public domain"),
+    ("cat", "Cat", 80.0, "Cat by billyd (Thingiverse 1565405), remeshed by Oded Stein, CC BY 4.0"),
+    ("spot", "Cow", 60.0, "Spot the cow by Keenan Crane, public domain"),
+    ("koala", "Koala", 60.0, "Koala by YahooJAPAN (Thingiverse 182225), remeshed by Oded Stein, CC BY 3.0"),
+    ("penguin", "Penguin", 50.0, "Penguin by Oded Stein, CC BY 4.0"),
+    ("fish", "Fish", 70.0, "Blub the fish by Keenan Crane, public domain"),
+    ("goathead", "Goat head", 60.0, "Goat head by hugoelec (Thingiverse 42256), remeshed by Oded Stein, CC BY 3.0"),
+];
+
+fn model_bytes(key: &str) -> Option<&'static [u8]> {
+    Some(match key {
+        "nefertiti" => include_bytes!("../assets/models/nefertiti.bin"),
+        "cat" => include_bytes!("../assets/models/cat.bin"),
+        "spot" => include_bytes!("../assets/models/spot.bin"),
+        "koala" => include_bytes!("../assets/models/koala.bin"),
+        "penguin" => include_bytes!("../assets/models/penguin.bin"),
+        "fish" => include_bytes!("../assets/models/fish.bin"),
+        "goathead" => include_bytes!("../assets/models/goathead.bin"),
+        _ => return None,
+    })
+}
+
+fn decode_model(b: &[u8]) -> Mesh {
+    let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let (nv, nt) = (u32_at(0) as usize, u32_at(4) as usize);
+    let mut m = Mesh::new();
+    let mut o = 8;
+    for _ in 0..nv {
+        let f = |k: usize| f32::from_le_bytes([b[o + k], b[o + k + 1], b[o + k + 2], b[o + k + 3]]) as f64;
+        m.add_vert(DVec3::new(f(0), f(4), f(8)));
+        o += 12;
+    }
+    for _ in 0..nt {
+        m.add_tri(u32_at(o), u32_at(o + 4), u32_at(o + 8));
+        o += 12;
+    }
+    m
+}
+
+fn build_model(key: &str) -> Option<Mesh> {
+    let (_, _, size, _) = MODELS.iter().find(|m| m.0 == key)?;
+    let mut m = decode_model(model_bytes(key)?);
+    // smooth the low-detail ones
+    while m.tris.len() < 12_000 {
+        m = loop_subdivide(&m);
+    }
+    if key == "nefertiti" {
+        // no neck: cut flat just under the chin, so it stands on the plate
+        let p0 = DVec3::new(0.0, -165.0, -82.0);
+        let n = DVec3::new(0.0, -26.0, 155.0).normalize();
+        let q = DQuat::from_rotation_arc(n, DVec3::Z);
+        for v in &mut m.verts {
+            *v = q * (*v - p0);
+        }
+        let below = cube(DVec3::new(-1000.0, -1000.0, -1000.0), DVec3::new(1000.0, 1000.0, 0.0));
+        m = cut(m, vec![below]);
+    }
+    let b = m.bounds();
+    let s = size / (b.max - b.min).max_element();
+    let off = DVec3::new(b.center().x, b.center().y, b.min.z);
+    for v in &mut m.verts {
+        *v = (*v - off) * s;
+    }
+    Some(m)
+}
+
+/// A ready-made model (built once, then reused).
+pub fn model(key: &str) -> Option<Mesh> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Mesh>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(m) = cache.lock().ok()?.get(key) {
+        return Some(m.clone());
+    }
+    let m = build_model(key)?;
+    cache.lock().ok()?.insert(key.to_string(), m.clone());
+    Some(m)
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    #[test]
+    fn models_are_closed() {
+        for (key, _, size, _) in MODELS {
+            let m = model(key).unwrap();
+            let mut e = std::collections::HashMap::new();
+            for t in &m.tris {
+                for i in 0..3 {
+                    *e.entry((t[i], t[(i + 1) % 3])).or_insert(0) += 1;
+                }
+            }
+            let bad = e.iter().filter(|(k, n)| !(**n == 1 && e.get(&(k.1, k.0)) == Some(&1))).count();
+            let b = m.bounds();
+            eprintln!("MODEL {key}: tris {} bad {bad} size {:?} vol {:.0}", m.tris.len(), b.size(), m.volume());
+            assert_eq!(bad, 0, "{key}");
+            assert!(m.volume() > 0.0, "{key}");
+            assert!(((b.max - b.min).max_element() - size).abs() < 0.01);
+        }
+    }
+}
+
 #[cfg(test)]
 mod head_tests {
     use super::*;

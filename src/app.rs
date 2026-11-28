@@ -3879,7 +3879,7 @@ impl App {
             }
             ui.add_space(4.0);
             ui.label(RichText::new("BASIC SHAPES").size(10.5).strong().color(crate::theme::header()));
-            for cat in ["Basic shapes", "Quick makers", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
+            for cat in ["Basic shapes", "Heads & animals", "Quick makers", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
             if cat != "Basic shapes" {
                 ui.add_space(4.0);
                 ui.label(RichText::new(cat.to_uppercase()).size(10.5).strong().color(crate::theme::header()));
@@ -6226,6 +6226,12 @@ fn shape_params(ui: &mut egui::Ui, s: &mut Shape) {
             ui.add(egui::Slider::new(module, 0.8..=4.0).text("tooth size (module)"));
             ui.add(egui::Slider::new(gap, 0.1..=0.8).text("post gap (mm)"));
             ui.label(RichText::new(format!("Ratio {}:{} = {:.2}", teeth1, teeth2, *teeth2 as f64 / *teeth1 as f64)).small());
+        }
+        Shape::Model { key } => {
+            if let Some((_, _, _, credit)) = crate::parts::MODELS.iter().find(|m| m.0 == key) {
+                ui.label(RichText::new("A ready-made model. Resize it, colour it, or reshape it with Sculpt and Raise/Sink.").small().weak());
+                ui.label(RichText::new(*credit).small().weak());
+            }
         }
         Shape::Head => {
             ui.label(RichText::new("A realistic head with a flat base under the jaw. Resize it, then use the Sculpt tool (Mirror on) to change the face, or Raise/Sink for details.").small().weak());

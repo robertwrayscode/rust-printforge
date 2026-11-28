@@ -71,6 +71,8 @@ pub enum Shape {
     FlexiJoint { width: f64, gap: f64, swing: f64, #[serde(default)] kind: u32 },
     /// A realistic human head (no neck) with a flat base, to sculpt from.
     Head,
+    /// A ready-made model (see parts::MODELS).
+    Model { key: String },
     /// Name keychain. ring: 0 none, 1 left, 2 top.
     Keychain { text: String, font: FontChoice, letter_h: f64, border: f64, thick: f64, raise: f64, ring: u32, text_color: u32 },
     /// Cookie cutter following a drawn or traced outline.
@@ -153,7 +155,14 @@ pub const LIBRARY: &[ShapeInfo] = &[
     ShapeInfo { category: "Mounting", name: "Keyhole plate", shape: || Shape::KeyholePlate, default_size: [60.0, 30.0, 4.0] },
     ShapeInfo { category: "Mounting", name: "Cable comb", shape: || Shape::CableComb { slots: 5, cable: 5.0 }, default_size: [45.0, 10.0, 12.0] },
     ShapeInfo { category: "Mounting", name: "Desk grommet", shape: || Shape::Grommet { hole: 50.0 }, default_size: [60.0, 60.0, 20.0] },
-    ShapeInfo { category: "Basic shapes", name: "Head", shape: || Shape::Head, default_size: [44.4, 57.0, 55.0] },
+    ShapeInfo { category: "Heads & animals", name: "Male head", shape: || Shape::Head, default_size: [44.4, 57.0, 55.0] },
+    ShapeInfo { category: "Heads & animals", name: "Female head", shape: || Shape::Model { key: "nefertiti".into() }, default_size: [40.0, 50.0, 70.0] },
+    ShapeInfo { category: "Heads & animals", name: "Cat", shape: || Shape::Model { key: "cat".into() }, default_size: [30.0, 80.0, 70.0] },
+    ShapeInfo { category: "Heads & animals", name: "Cow", shape: || Shape::Model { key: "spot".into() }, default_size: [30.0, 60.0, 50.0] },
+    ShapeInfo { category: "Heads & animals", name: "Koala", shape: || Shape::Model { key: "koala".into() }, default_size: [25.0, 60.0, 35.0] },
+    ShapeInfo { category: "Heads & animals", name: "Penguin", shape: || Shape::Model { key: "penguin".into() }, default_size: [30.0, 25.0, 50.0] },
+    ShapeInfo { category: "Heads & animals", name: "Fish", shape: || Shape::Model { key: "fish".into() }, default_size: [25.0, 70.0, 40.0] },
+    ShapeInfo { category: "Heads & animals", name: "Goat head", shape: || Shape::Model { key: "goathead".into() }, default_size: [60.0, 55.0, 60.0] },
     ShapeInfo { category: "Quick makers", name: "Name keychain", shape: || Shape::Keychain { text: "Robert".into(), font: FontChoice::Sans, letter_h: 12.0, border: 3.0, thick: 3.0, raise: 1.5, ring: 1, text_color: 1 }, default_size: [70.0, 22.0, 4.5] },
     ShapeInfo { category: "Quick makers", name: "Cookie cutter", shape: || Shape::CookieCutter { pts: crate::makers::default_cutter_outline(), round: vec![], wall: 1.0, height: 14.0, flange: 3.0 }, default_size: [72.0, 64.0, 14.0] },
     ShapeInfo { category: "Electronics", name: "Wi-Fi QR code", shape: || Shape::QrCode { wifi: true, text: String::new(), ssid: "MyNetwork".into(), password: "password".into(), open: false, raise: 1.0, nfc: false, dark: 1 }, default_size: [60.0, 60.0, 4.0] },
@@ -249,6 +258,7 @@ impl Shape {
             Shape::FlexiJoint { kind: 4, .. } => "Snap ball joint",
             Shape::FlexiJoint { .. } => "Side-to-side joint",
             Shape::Head => "Head",
+            Shape::Model { key } => crate::parts::MODELS.iter().find(|m| m.0 == key).map(|m| m.1).unwrap_or("Model"),
             Shape::Keychain { .. } => "Name keychain",
             Shape::CookieCutter { .. } => "Cookie cutter",
             Shape::QrCode { wifi: true, .. } => "Wi-Fi QR code",
@@ -282,6 +292,10 @@ impl Shape {
             Shape::Sketch { pts, round, spin, height, .. } => Some(crate::sketch::natural_size(pts, round, *spin, *height)),
             Shape::FlexiJoint { width, gap, swing, kind } => {
                 let b = crate::parts::joint(*kind, *width, *gap, *swing).bounds();
+                Some(b.max - b.min)
+            }
+            Shape::Model { key } => {
+                let b = crate::parts::model(key)?.bounds();
                 Some(b.max - b.min)
             }
             Shape::Head => {
@@ -497,6 +511,7 @@ impl Shape {
             }),
             Shape::FlexiJoint { width, gap, swing, kind } => joint(*kind, *width, *gap, *swing),
             Shape::Head => human_head(),
+            Shape::Model { key } => crate::parts::model(key)?,
             Shape::Keychain { text, font, letter_h, border, thick, raise, ring, text_color } => {
                 let m = crate::makers::keychain(&crate::makers::KeychainOptions {
                     text,
