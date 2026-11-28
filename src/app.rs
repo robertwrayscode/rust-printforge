@@ -102,6 +102,7 @@ enum PendingAction {
     New,
     Open,
     OpenPath(PathBuf),
+    Template(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -339,6 +340,25 @@ pub struct App {
     edge_chamfer: bool,
     edge_skip_bottom: bool,
     edge_apply: Option<u64>,
+    /// parts list window rows, while it's open
+    parts_list: Option<Vec<PartRow>>,
+    /// "Import from a link" window: the link typed, and a download in progress
+    link_url: Option<String>,
+    link_job: Option<std::sync::mpsc::Receiver<Result<crate::linkimport::Files, String>>>,
+    link_msg: String,
+    /// printer status window: connection details, live link and latest status
+    printer_win: Option<crate::printer::Conn>,
+    printer_rx: Option<std::sync::mpsc::Receiver<crate::printer::Msg>>,
+    printer_status: Option<crate::printer::Status>,
+    printer_msg: String,
+    /// fit the view to everything once the scene is rebuilt (after opening a template)
+    fit_next: bool,
+    hollow_wall: f64,
+    hollow_drain: f64,
+    hollow_open: bool,
+    hollow_apply: Option<u64>,
+    /// whole-selection actions queued from the Inspector
+    sel_action: Option<SelAction>,
     split_axis: usize,
     split_at: Option<(u64, usize, f64)>,
     split_pins: bool,
@@ -459,6 +479,20 @@ impl App {
             edge_chamfer: false,
             edge_skip_bottom: true,
             edge_apply: None,
+            parts_list: None,
+            link_url: None,
+            link_job: None,
+            link_msg: String::new(),
+            printer_win: None,
+            printer_rx: None,
+            printer_status: None,
+            printer_msg: String::new(),
+            fit_next: false,
+            hollow_wall: 2.0,
+            hollow_drain: 5.0,
+            hollow_open: false,
+            hollow_apply: None,
+            sel_action: None,
             split_axis: 0,
             split_at: None,
             split_pins: true,
@@ -1851,6 +1885,14 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             PendingAction::New => self.new_doc(),
+            PendingAction::Template(i) => {
+                self.new_doc();
+                self.doc = crate::templates::build(i);
+                self.committed = self.doc.clone();
+                self.geometry_dirty = true;
+                self.fit_next = true;
+                self.status = format!("Started from the '{}' template.", crate::templates::TEMPLATES[i].0);
+            }
             PendingAction::Open => self.open(),
             PendingAction::OpenPath(p) => self.open_path(p),
         }
@@ -2071,6 +2113,9 @@ impl App {
         self.ai_window(ctx);
         self.my_filaments_window(ctx);
         self.history_window(ctx);
+        self.parts_list_window(ctx);
+        self.link_window(ctx);
+        self.printer_window(ctx);
         use crate::imaging::ImageMode;
         let mut close_img = false;
         let mut create_img = None;
@@ -3422,6 +3467,402 @@ impl App {
         }
     }
 
+    fn apply_hollow(&mut self, id: u64) {
+        let Some(o) = self.doc.find(id).cloned() else { return };
+        let mut wm = self.cache.world_mesh(&o);
+        wm.fill_unset_color(o.color);
+        match crate::tools::hollow(&wm, self.hollow_wall, if self.hollow_open { 0.0 } else { self.hollow_drain }, self.hollow_open) {
+            Ok(mut m) => {
+                let saved = wm.volume() - m.volume();
+                let inv = o.transform().inverse();
+                for v in &mut m.verts {
+                    *v = inv.transform_point3(*v);
+                }
+                crate::shapes::orient_outward(&mut m);
+                if let Some(ob) = self.doc.find_mut(id) {
+                    ob.kind = Kind::Mesh(Arc::new(m));
+                    ob.paint = None;
+                }
+                self.touch();
+                self.status = format!("Hollowed '{}' with {:.1} mm walls — about {:.0} g less plastic.", o.name, self.hollow_wall, saved / 1000.0 * 1.24);
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn printer_window(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.printer_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(crate::printer::Msg::Connected) => self.printer_msg = "Connected — waiting for the printer's report…".into(),
+                    Ok(crate::printer::Msg::Status(s)) => {
+                        self.printer_msg.clear();
+                        self.printer_status = Some(s);
+                    }
+                    Ok(crate::printer::Msg::Error(e)) => {
+                        self.printer_msg = e;
+                        self.printer_rx = None;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) => {
+                        self.printer_rx = None;
+                        break;
+                    }
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        let Some(conn) = &mut self.printer_win else { return };
+        let mut open = true;
+        let mut connect = false;
+        let mut disconnect = false;
+        let live = self.printer_rx.is_some();
+        egui::Window::new("Printer status").open(&mut open).resizable(false).default_width(380.0).show(ctx, |ui| {
+            if !live {
+                egui::Grid::new("printer_conn").num_columns(2).show(ui, |ui| {
+                    ui.label("Printer IP address");
+                    ui.add(egui::TextEdit::singleline(&mut conn.ip).hint_text("192.168.1.50").desired_width(200.0));
+                    ui.end_row();
+                    ui.label("Serial number");
+                    ui.add(egui::TextEdit::singleline(&mut conn.serial).desired_width(200.0));
+                    ui.end_row();
+                    ui.label("Access code");
+                    ui.add(egui::TextEdit::singleline(&mut conn.code).password(true).desired_width(200.0));
+                    ui.end_row();
+                });
+                ui.label(RichText::new("On the H2C: Settings → Network shows the IP and access code; Settings → Device shows the serial number. The printer must be in LAN Only Mode with Developer Mode on. RoboForge only reads the status — it never controls the printer.").small().weak());
+                if ui.add_enabled(!conn.ip.trim().is_empty() && !conn.serial.trim().is_empty() && !conn.code.trim().is_empty(), egui::Button::new(RichText::new("Connect").strong())).clicked() {
+                    connect = true;
+                }
+            } else {
+                if let Some(s) = &self.printer_status {
+                    ui.heading(s.state_text());
+                    if !s.file.is_empty() {
+                        ui.label(&s.file);
+                    }
+                    if s.state == "RUNNING" || s.state == "PAUSE" || s.state == "PREPARE" {
+                        ui.add(egui::ProgressBar::new((s.percent / 100.0) as f32).text(format!("{:.0}%", s.percent)));
+                        let left = s.remaining_min * 60.0;
+                        let done_at = chrono::Local::now() + chrono::Duration::seconds(left as i64);
+                        ui.label(format!("{} left · done about {}", crate::preview::fmt_time(left), done_at.format("%-I:%M %p")));
+                        if s.layers > 0 {
+                            ui.label(format!("Layer {} of {}", s.layer, s.layers));
+                        }
+                    }
+                    ui.label(format!("Nozzle {:.0}°C{}  ·  Bed {:.0}°C{}{}", s.nozzle, if s.nozzle_target > 0.0 { format!(" → {:.0}", s.nozzle_target) } else { String::new() }, s.bed, if s.bed_target > 0.0 { format!(" → {:.0}", s.bed_target) } else { String::new() }, if s.chamber > 0.0 { format!("  ·  Chamber {:.0}°C", s.chamber) } else { String::new() }));
+                    if s.error != 0 {
+                        ui.colored_label(Color32::from_rgb(240, 110, 90), format!("The printer reports a problem (code {:X}). Check its screen.", s.error));
+                    }
+                }
+                if ui.button("Disconnect").clicked() {
+                    disconnect = true;
+                }
+            }
+            if !self.printer_msg.is_empty() {
+                ui.colored_label(if live { Color32::GRAY } else { Color32::from_rgb(240, 170, 60) }, &self.printer_msg);
+            }
+        });
+        if connect {
+            conn.save();
+            self.printer_status = None;
+            self.printer_msg = "Connecting…".into();
+            self.printer_rx = Some(crate::printer::watch(conn.clone()));
+        }
+        if disconnect || !open {
+            self.printer_rx = None;
+            self.printer_status = None;
+            self.printer_msg.clear();
+        }
+        if !open {
+            self.printer_win = None;
+        }
+    }
+
+    fn photo_silhouette(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() else { return };
+        let pic = match crate::imaging::load_picture(&p) {
+            Ok(pic) => pic,
+            Err(e) => {
+                self.status = format!("Couldn't open the picture: {e}");
+                return;
+            }
+        };
+        // a dark subject on a light background, or the other way round: keep the outline
+        // that fills a sensible part of the frame
+        let a = crate::makers::trace_picture(&pic, false, 60.0);
+        let b = crate::makers::trace_picture(&pic, true, 60.0);
+        let area = |o: &Option<Vec<[f64; 2]>>| {
+            o.as_ref().map(|v| {
+                let pts: Vec<glam::DVec2> = v.iter().map(|q| glam::DVec2::new(q[0], q[1])).collect();
+                crate::makers::area(&pts).abs()
+            })
+        };
+        let pick = match (area(&a), area(&b)) {
+            (Some(x), Some(y)) => {
+                // the subject usually covers less than the whole picture but more than a speck
+                let good = |v: f64| (300.0..3000.0).contains(&v);
+                if good(x) || !good(y) { a } else { b }
+            }
+            (Some(_), None) => a,
+            (None, Some(_)) => b,
+            _ => None,
+        };
+        let Some(pts) = pick else {
+            self.status = "Couldn't find a clear shape in that photo. A photo of one thing on a plain background works best.".into();
+            return;
+        };
+        let shape = Shape::Silhouette { pts, style: 0, thick: 4.0, color2: 1 };
+        let size = shape.natural_size().unwrap_or(DVec3::new(60.0, 60.0, 4.0));
+        let id = self.doc.alloc_id();
+        let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Silhouette".into());
+        let mut o = Object::new(id, &name, Kind::Shape(shape), size);
+        o.pos = self.free_spot(size);
+        o.color = (self.doc.objects.len() % self.doc.filaments.len().max(1)) as u8;
+        self.doc.objects.push(o);
+        self.selection = vec![id];
+        self.touch();
+        self.status = "Traced the photo. Pick Cut-out, Keychain or Standee in the Inspector.".into();
+    }
+
+    fn link_window(&mut self, ctx: &egui::Context) {
+        // finished download?
+        if let Some(rx) = &self.link_job {
+            match rx.try_recv() {
+                Ok(Ok(files)) => {
+                    self.link_job = None;
+                    let dir = std::env::temp_dir().join(format!("roboforge-link-{}", std::process::id()));
+                    let _ = std::fs::create_dir_all(&dir);
+                    let n = files.len();
+                    for (name, bytes) in files.into_iter().take(20) {
+                        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || ".-_ ".contains(c) { c } else { '_' }).collect();
+                        let p = dir.join(safe);
+                        if std::fs::write(&p, bytes).is_ok() {
+                            self.import_path(&p);
+                        }
+                    }
+                    self.link_msg = if n > 20 { format!("Imported the first 20 of {n} files.") } else { format!("Imported {n} file(s).") };
+                    self.status = format!("{} Check the model page for its licence and credit the maker if you share it.", self.link_msg);
+                    self.link_url = None;
+                }
+                Ok(Err(e)) => {
+                    self.link_job = None;
+                    self.link_msg = e;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                Err(_) => self.link_job = None,
+            }
+        }
+        let Some(url) = &mut self.link_url else { return };
+        let mut open = true;
+        let mut go = false;
+        let busy = self.link_job.is_some();
+        egui::Window::new("Import from a link").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ctx, |ui| {
+            ui.label("Paste a link:");
+            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(url).desired_width(400.0).hint_text("https://www.thingiverse.com/thing:…"));
+            r.context_menu(|ui| {
+                if ui.button("Paste").clicked() {
+                    if let Some(t) = clipboard_text() {
+                        *url = t.trim().to_string();
+                    }
+                    ui.close();
+                }
+            });
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                go = true;
+            }
+            ui.label(RichText::new("Works with Thingiverse pages and direct STL / 3MF / OBJ (or zip) download links. For Printables, right-click a file's download button → Copy link.").small().weak());
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy && !url.trim().is_empty(), egui::Button::new(RichText::new("Import").strong())).clicked() {
+                    go = true;
+                }
+                if busy {
+                    ui.spinner();
+                    ui.label("Downloading…");
+                }
+            });
+            if !self.link_msg.is_empty() {
+                ui.colored_label(Color32::from_rgb(240, 170, 60), &self.link_msg);
+            }
+        });
+        if go && !busy {
+            let u = url.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::linkimport::fetch(&u));
+            });
+            self.link_job = Some(rx);
+            self.link_msg.clear();
+        }
+        if !open {
+            self.link_url = None;
+        }
+    }
+
+    fn build_parts_list(&mut self) -> Vec<PartRow> {
+        let mut rows: Vec<PartRow> = vec![];
+        let fils = self.doc.filaments.clone();
+        for p in 0..self.doc.plate_count() {
+            let d = self.doc.plate_doc(p);
+            for o in d.objects.iter().filter(|o| o.visible && !o.hole) {
+                let key = format!("{}|{:.2?}|{}|{}", o.kind_debug(), o.size, o.color, o.name);
+                if let Some(r) = rows.iter_mut().find(|r| r.key == key && r.plate == p) {
+                    r.count += 1;
+                    continue;
+                }
+                let mut m = self.cache.world_mesh(o);
+                m.fill_unset_color(o.color);
+                let e = crate::preview::estimate(&[m.clone()], &fils);
+                let grams: f64 = e.grams.iter().map(|g| g.1).sum();
+                let b = m.bounds();
+                rows.push(PartRow { key, plate: p, name: o.name.clone(), color: o.color, size: b.size(), grams, time_s: e.time_s, count: 1 });
+            }
+        }
+        rows
+    }
+
+    fn parts_list_window(&mut self, ctx: &egui::Context) {
+        let Some(rows) = &self.parts_list else { return };
+        let mut open = true;
+        let multi = self.doc.plate_count() > 1;
+        let fils = self.doc.filaments.clone();
+        let mut copy = None;
+        egui::Window::new("Parts list").open(&mut open).default_width(560.0).resizable(true).show(ctx, |ui| {
+            let (mut tg, mut tt, mut tn) = (0.0, 0.0, 0);
+            egui::Grid::new("parts_grid").striped(true).num_columns(if multi { 7 } else { 6 }).show(ui, |ui| {
+                if multi {
+                    ui.strong("Plate");
+                }
+                for h in ["", "Part", "How many", "Size (mm)", "Plastic", "Time"] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for r in rows {
+                    if multi {
+                        ui.label(format!("{}", r.plate + 1));
+                    }
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    ui.painter().rect_filled(rect, 3.0, c32(fils.get(r.color as usize).map(|f| f.color).unwrap_or([128, 128, 128])));
+                    ui.label(&r.name);
+                    ui.label(format!("×{}", r.count));
+                    ui.label(format!("{:.0} × {:.0} × {:.0}", r.size.x, r.size.y, r.size.z));
+                    ui.label(format!("{:.0} g", r.grams * r.count as f64));
+                    ui.label(crate::preview::fmt_time(r.time_s * r.count as f64));
+                    ui.end_row();
+                    tg += r.grams * r.count as f64;
+                    tt += r.time_s * r.count as f64;
+                    tn += r.count;
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new(format!("{tn} pieces · about {tg:.0} g · about {} if printed one at a time", crate::preview::fmt_time(tt))).strong());
+            ui.label(RichText::new("Plastic and time are rough estimates for each part on its own; Bambu Studio gives exact numbers for a whole plate.").small().weak());
+            if ui.button("Copy list").clicked() {
+                let mut s = String::new();
+                for r in rows {
+                    let fil = fils.get(r.color as usize).map(|f| f.name.clone()).unwrap_or_default();
+                    s += &format!("{}x {} ({}) - {:.0}x{:.0}x{:.0} mm, {:.0} g\n", r.count, r.name, fil, r.size.x, r.size.y, r.size.z, r.grams * r.count as f64);
+                }
+                copy = Some(s);
+            }
+        });
+        if let Some(s) = copy {
+            ctx.copy_text(s);
+            self.status = "Parts list copied.".into();
+        }
+        if !open {
+            self.parts_list = None;
+        }
+    }
+
+    /// Turn each selected part to its best printing position and set it on the plate.
+    fn auto_orient(&mut self) {
+        let mut n = 0;
+        for id in self.selection.clone() {
+            let Some(o) = self.doc.find(id).cloned() else { continue };
+            if o.locked {
+                continue;
+            }
+            let before = self.world_bounds(id);
+            let wm = self.cache.world_mesh(&o);
+            let q = crate::tools::best_orientation(&wm);
+            if (q.w.abs() - 1.0).abs() < 1e-9 {
+                continue;
+            }
+            if let Some(ob) = self.doc.find_mut(id) {
+                ob.set_rotation(q * o.rotation());
+            }
+            let after = self.world_bounds(id);
+            if let Some(ob) = self.doc.find_mut(id) {
+                ob.pos += DVec3::new(before.center().x - after.center().x, before.center().y - after.center().y, -after.min.z);
+            }
+            n += 1;
+        }
+        self.touch();
+        self.status = if n == 0 { "Already in the best position to print.".into() } else { format!("Turned {n} part(s) to print with the fewest supports.") };
+    }
+
+    fn do_sel_action(&mut self, a: SelAction) {
+        let ids: Vec<u64> = self.selection.iter().copied().filter(|id| self.doc.find(*id).is_some_and(|o| !o.locked)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let all = self.selection_bounds();
+        let bs: Vec<(u64, Aabb)> = ids.iter().map(|id| (*id, self.world_bounds(*id))).collect();
+        match a {
+            SelAction::Distribute(axis) => {
+                if bs.len() < 3 {
+                    self.status = "Select three or more parts to space them out.".into();
+                    return;
+                }
+                let mut v = bs.clone();
+                v.sort_by(|a, b| a.1.center()[axis].total_cmp(&b.1.center()[axis]));
+                let used: f64 = v.iter().map(|(_, b)| b.max[axis] - b.min[axis]).sum();
+                let gap = ((all.max[axis] - all.min[axis]) - used) / (v.len() - 1) as f64;
+                let mut at = all.min[axis];
+                for (id, b) in &v {
+                    let d = at - b.min[axis];
+                    if let Some(o) = self.doc.find_mut(*id) {
+                        o.pos[axis] += d;
+                    }
+                    at += (b.max[axis] - b.min[axis]) + gap;
+                }
+                self.status = format!("Spaced {} parts evenly ({:.1} mm apart).", v.len(), gap);
+            }
+            SelAction::Intersect => {
+                if ids.len() < 2 {
+                    return;
+                }
+                let meshes: Vec<Mesh> = ids
+                    .iter()
+                    .filter_map(|id| self.doc.find(*id).cloned())
+                    .map(|o| {
+                        let mut m = self.cache.world_mesh(&o);
+                        m.fill_unset_color(o.color);
+                        m
+                    })
+                    .collect();
+                let m = crate::tools::intersect(&meshes);
+                if m.tris.is_empty() {
+                    self.status = "Those parts don't overlap, so nothing is left.".into();
+                    return;
+                }
+                let name = self.doc.find(ids[0]).map(|o| o.name.clone()).unwrap_or_default();
+                let color = self.doc.find(ids[0]).map(|o| o.color).unwrap_or(0);
+                self.doc.objects.retain(|o| !ids.contains(&o.id));
+                let (m, size, off) = normalize_mesh(m);
+                let id = self.doc.alloc_id();
+                let mut o = Object::new(id, &format!("{name} (overlap)"), Kind::Mesh(Arc::new(m)), size);
+                o.pos = off;
+                o.color = color;
+                self.doc.objects.push(o);
+                self.selection = vec![id];
+                self.status = "Kept only where the parts overlap.".into();
+            }
+        }
+        self.touch();
+    }
+
     /// Everything printed in filament `from` is printed in `to` instead.
     fn remap_color(&mut self, from: u8, to: u8) {
         for o in self.doc.objects.iter_mut() {
@@ -3558,6 +3999,14 @@ impl App {
                     self.guarded(PendingAction::New, &ui.ctx().clone());
                     ui.close();
                 }
+                ui.menu_button("New from template", |ui| {
+                    for (i, (name, about)) in crate::templates::TEMPLATES.iter().enumerate() {
+                        if ui.button(*name).on_hover_text(*about).clicked() {
+                            self.guarded(PendingAction::Template(i), &ui.ctx().clone());
+                            ui.close();
+                        }
+                    }
+                });
                 if ui.button("Open project…").clicked() {
                     self.guarded(PendingAction::Open, &ui.ctx().clone());
                     ui.close();
@@ -3593,6 +4042,15 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
+                if ui.button("Photo silhouette…").on_hover_text("Trace the outline of a pet, person or logo from a photo and make it a cut-out, keychain or standee").clicked() {
+                    self.photo_silhouette();
+                    ui.close();
+                }
+                if ui.button("Import from a link…").on_hover_text("Paste a Thingiverse page or a direct STL / 3MF / OBJ download link").clicked() {
+                    self.link_url = Some(String::new());
+                    self.link_msg.clear();
+                    ui.close();
+                }
                 if ui.button("Import STL / OBJ / 3MF…").clicked() {
                     self.import();
                     ui.close();
@@ -3695,6 +4153,14 @@ impl App {
                 }
                 if ui.button("Fit all (F)").clicked() {
                     self.fit_view(false);
+                    ui.close();
+                }
+                if ui.button("Printer status…").on_hover_text("Watch your H2C's progress on the local network").clicked() {
+                    self.printer_win = Some(crate::printer::Conn::load());
+                    ui.close();
+                }
+                if ui.button("Parts list…").clicked() {
+                    self.parts_list = Some(self.build_parts_list());
                     ui.close();
                 }
                 ui.checkbox(&mut self.camera.ortho, "Orthographic");
@@ -4180,6 +4646,12 @@ impl App {
                 if let Some(id) = self.edge_apply.take() {
                     self.apply_edges(id);
                 }
+                if let Some(id) = self.hollow_apply.take() {
+                    self.apply_hollow(id);
+                }
+                if let Some(a) = self.sel_action.take() {
+                    self.do_sel_action(a);
+                }
             }
             ui.separator();
             self.check_panel(ui);
@@ -4250,20 +4722,27 @@ impl App {
                 }
             });
             self.color_picker(ui, &sel);
-            ui.label(RichText::new("Align").strong());
-            for (axis, name) in [(0, "X"), (1, "Y"), (2, "Z")] {
+            ui.label(RichText::new("Line up").strong());
+            for (axis, names) in [(0, ["Left", "Centre", "Right"]), (1, ["Front", "Centre", "Back"]), (2, ["Bottom", "Middle", "Top"])] {
                 ui.horizontal(|ui| {
-                    ui.label(name);
-                    if ui.button("min").clicked() {
-                        self.align(axis, -1);
-                    }
-                    if ui.button("centre").clicked() {
-                        self.align(axis, 0);
-                    }
-                    if ui.button("max").clicked() {
-                        self.align(axis, 1);
+                    for (k, n) in names.iter().enumerate() {
+                        if ui.button(*n).clicked() {
+                            self.align(axis, k as i32 - 1);
+                        }
                     }
                 });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Space out evenly:");
+                if ui.button("↔ left–right").clicked() {
+                    self.sel_action = Some(SelAction::Distribute(0));
+                }
+                if ui.button("↕ front–back").clicked() {
+                    self.sel_action = Some(SelAction::Distribute(1));
+                }
+            });
+            if ui.button("Keep only the overlap (intersect)").on_hover_text("Replace the selected parts with just the space they all share").clicked() {
+                self.sel_action = Some(SelAction::Intersect);
             }
             self.common_buttons(ui);
             return;
@@ -4344,6 +4823,17 @@ impl App {
                     self.edge_apply = Some(o.id);
                 }
                 ui.label(RichText::new("The part becomes a mesh, so its shape settings no longer apply. Ctrl+Z undoes it.").small().weak());
+            });
+            egui::CollapsingHeader::new("Hollow it out").id_salt("hollow_hdr").show(ui, |ui| {
+                ui.add(egui::Slider::new(&mut self.hollow_wall, 0.8..=6.0).text("wall (mm)"));
+                ui.checkbox(&mut self.hollow_open, "Open the bottom").on_hover_text("For lamp covers, vases and anything that sits over something");
+                if !self.hollow_open {
+                    ui.add(egui::Slider::new(&mut self.hollow_drain, 0.0..=12.0).text("hole in the bottom (mm, 0 = none)"));
+                }
+                if ui.button("Hollow").clicked() {
+                    self.hollow_apply = Some(o.id);
+                }
+                ui.label(RichText::new("Saves plastic and time on big solid parts. In Bambu Studio set the wall loops to cover the thickness you chose.").small().weak());
             });
             let wb = self.world_bounds(o.id);
             egui::CollapsingHeader::new("Add a thread").id_salt("thread_hdr").show(ui, |ui| {
@@ -4537,6 +5027,9 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Drop to bed").clicked() {
                 self.drop_to_bed();
+            }
+            if ui.button("Auto-orient").on_hover_text("Turn it to print with the fewest supports and the most on the plate").clicked() {
+                self.auto_orient();
             }
             if ui.button("Centre on bed").clicked() {
                 self.center_on_bed();
@@ -5114,6 +5607,12 @@ impl App {
         }
 
         self.refresh_world();
+        if self.fit_next {
+            self.fit_next = false;
+            self.camera.yaw = -60.0;
+            self.camera.pitch = 32.0;
+            self.fit_view(false);
+        }
         let below = self.camera.eye().z < 0.0;
         if below != self.bed_below {
             self.bed_below = below;
@@ -5832,7 +6331,7 @@ impl App {
         if let Some(action) = self.confirm_discard.clone() {
             let what = match action {
                 PendingAction::Close => "closing",
-                PendingAction::New => "starting a new design",
+                PendingAction::New | PendingAction::Template(_) => "starting a new design",
                 PendingAction::Open | PendingAction::OpenPath(_) => "opening another project",
             };
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -6227,6 +6726,31 @@ fn shape_params(ui: &mut egui::Ui, s: &mut Shape) {
             ui.add(egui::Slider::new(gap, 0.1..=0.8).text("post gap (mm)"));
             ui.label(RichText::new(format!("Ratio {}:{} = {:.2}", teeth1, teeth2, *teeth2 as f64 / *teeth1 as f64)).small());
         }
+        Shape::Silhouette { pts, style, thick, color2 } => {
+            ui.label(RichText::new(format!("Traced from a photo · {} points", pts.len())).small().weak());
+            ui.horizontal(|ui| {
+                ui.radio_value(style, 0, "Cut-out");
+                ui.radio_value(style, 1, "Keychain");
+                ui.radio_value(style, 2, "Standee");
+            });
+            ui.add(egui::Slider::new(thick, 1.5..=10.0).text("thickness (mm)"));
+            if *style == 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Shape colour");
+                    for c in 0..8u32 {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                        ui.painter().rect_filled(r, 3.0, c32(crate::scene::default_filaments().get(c as usize).map(|f| f.color).unwrap_or([128, 128, 128])));
+                        if *color2 == c {
+                            ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, crate::theme::accent()), egui::StrokeKind::Outside);
+                        }
+                        if resp.clicked() {
+                            *color2 = c;
+                        }
+                    }
+                });
+            }
+            ui.label(RichText::new("Resize it with W and D. Works best with a photo of one thing on a plain background.").small().weak());
+        }
         Shape::Extra { key, p, text } => {
             if let Some(e) = crate::extras::info(key) {
                 let mut v = crate::extras::values(key, p);
@@ -6495,3 +7019,22 @@ enum GhostSrc {
 /// Drag payload for a My Parts tile.
 #[derive(Clone, Copy)]
 struct MyPartDrag(usize);
+
+/// Actions on the whole selection (from the Inspector).
+#[derive(Clone, Copy, Debug)]
+enum SelAction {
+    Distribute(usize),
+    Intersect,
+}
+
+/// One line of the parts list.
+struct PartRow {
+    key: String,
+    plate: usize,
+    name: String,
+    color: u8,
+    size: DVec3,
+    grams: f64,
+    time_s: f64,
+    count: usize,
+}

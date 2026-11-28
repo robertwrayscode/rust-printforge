@@ -71,6 +71,8 @@ pub enum Shape {
     FlexiJoint { width: f64, gap: f64, swing: f64, #[serde(default)] kind: u32 },
     /// A realistic human head (no neck) with a flat base, to sculpt from.
     Head,
+    /// A traced photo outline. style: 0 cut-out, 1 keychain, 2 standee.
+    Silhouette { pts: Vec<[f64; 2]>, style: u32, thick: f64, color2: u32 },
     /// A ready-made model (see parts::MODELS).
     Model { key: String },
     /// A part from the extras table (see extras::EXTRAS). `p` = settings, `text` if it takes text.
@@ -283,6 +285,7 @@ impl Shape {
             Shape::FlexiJoint { .. } => "Side-to-side joint",
             Shape::Head => "Head",
             Shape::Model { key } => crate::parts::MODELS.iter().find(|m| m.0 == key).map(|m| m.1).unwrap_or("Model"),
+            Shape::Silhouette { .. } => "Photo silhouette",
             Shape::Extra { key, .. } => crate::extras::info(key).map(|e| e.name).unwrap_or("Part"),
             Shape::Keychain { .. } => "Name keychain",
             Shape::CookieCutter { .. } => "Cookie cutter",
@@ -321,6 +324,10 @@ impl Shape {
             }
             Shape::Model { key } => {
                 let b = crate::parts::model(key)?.bounds();
+                Some(b.max - b.min)
+            }
+            Shape::Silhouette { .. } => {
+                let b = self.generate_part(DVec3::ONE)?.bounds();
                 Some(b.max - b.min)
             }
             Shape::Extra { key, p, text } => {
@@ -541,6 +548,13 @@ impl Shape {
             Shape::FlexiJoint { width, gap, swing, kind } => joint(*kind, *width, *gap, *swing),
             Shape::Head => human_head(),
             Shape::Model { key } => crate::parts::model(key)?,
+            Shape::Silhouette { pts, style, thick, color2 } => {
+                let m = crate::makers::silhouette(pts, *style, *thick, *color2 as u8);
+                if m.tris.is_empty() {
+                    return None;
+                }
+                m
+            }
             Shape::Extra { key, p, text } => crate::extras::build(key, p, text)?,
             Shape::Keychain { text, font, letter_h, border, thick, raise, ring, text_color } => {
                 let m = crate::makers::keychain(&crate::makers::KeychainOptions {

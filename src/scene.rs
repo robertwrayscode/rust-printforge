@@ -569,6 +569,7 @@ pub fn map_colors(o: &mut Object, f: &dyn Fn(u8) -> u8) {
         }
         Kind::Shape(crate::shapes::Shape::QrCode { dark, .. }) => *dark = g(*dark as u8) as u32,
         Kind::Shape(crate::shapes::Shape::Keychain { text_color, .. }) => *text_color = g(*text_color as u8) as u32,
+        Kind::Shape(crate::shapes::Shape::Silhouette { color2, .. }) => *color2 = g(*color2 as u8) as u32,
         Kind::Shape(crate::shapes::Shape::Extra { key, p, .. }) => {
             if let Some(e) = crate::extras::info(key) {
                 let mut v = crate::extras::values(key, p);

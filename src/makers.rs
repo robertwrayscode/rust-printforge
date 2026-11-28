@@ -435,6 +435,59 @@ pub fn cutter_natural_size(outline: &[[f64; 2]], o: &CutterOptions) -> glam::DVe
     glam::DVec3::new(mx[0] - mn[0] + g, mx[1] - mn[1] + g, o.height)
 }
 
+// ------------------------------------------------------------ photo silhouette
+
+/// A traced photo outline made into something printable.
+/// style 0: flat cut-out; 1: keychain (raised silhouette on a border with a ring);
+/// 2: standee (cut-out standing on a base).
+pub fn silhouette(outline: &[[f64; 2]], style: u32, thick: f64, color: u8) -> Mesh {
+    if outline.len() < 3 {
+        return Mesh::new();
+    }
+    let pts: Vec<DVec2> = outline.iter().map(|p| DVec2::new(p[0], p[1])).collect();
+    let (mut mn, mut mx) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
+    for p in &pts {
+        mn = mn.min(*p);
+        mx = mx.max(*p);
+    }
+    let t = thick.clamp(1.5, 12.0);
+    match style {
+        1 => {
+            let border = 2.5;
+            let (ri, ro) = (2.75, 5.75);
+            let c = DVec2::new((mn.x + mx.x) / 2.0, mx.y + border + ri - 0.8);
+            let cell = cell_for(mx - mn + DVec2::splat(20.0));
+            let mut f = Field::of_polygons(&[pts.clone()], border + 2.0 * ro + 1.0, cell);
+            for j in 0..f.ny {
+                for i in 0..f.nx {
+                    let d = f.pos(i, j).distance(c);
+                    let k = j * f.nx + i;
+                    f.v[k] = (f.v[k] - border).min(d - ro).max(ri - d) + border;
+                }
+            }
+            let base = extrude(&nest_contours(f.contours(border)), 0.0, t);
+            let mut top = extrude(&nest_contours(vec![pts]), t - 0.4, t + 1.5);
+            top.colors = vec![color; top.tris.len()];
+            crate::csg::combine(&[base, top], &[]).mesh
+        }
+        2 => {
+            // stand the outline up in X/Z and give it a foot
+            let mut cut = extrude(&nest_contours(vec![pts.iter().map(|p| *p - DVec2::new(0.0, mn.y)).collect()]), -t / 2.0, t / 2.0);
+            for v in &mut cut.verts {
+                *v = glam::DVec3::new(v.x, v.z, v.y + 3.0);
+            }
+            crate::shapes::orient_outward(&mut cut);
+            let w = mx.x - mn.x;
+            let cx = (mn.x + mx.x) / 2.0;
+            let foot = crate::shapes::rounded_box(glam::DVec3::new(w * 0.7, (w * 0.35).max(20.0), 3.2), 2.0, 3);
+            let mut foot = foot;
+            foot.translate(glam::DVec3::new(cx, 0.0, 0.0));
+            crate::csg::combine(&[cut, foot], &[]).mesh
+        }
+        _ => extrude(&nest_contours(vec![pts]), 0.0, t),
+    }
+}
+
 // ------------------------------------------------------------ tracing
 
 /// Outline of the biggest dark (or light, if `invert`) shape in a picture, `size` mm
@@ -587,6 +640,15 @@ mod tests {
         assert!(top[0].abs() > 10.0, "{top:?}");
         let pv: Vec<DVec2> = pts.iter().map(|p| DVec2::new(p[0], p[1])).collect();
         check_solid(&cookie_cutter(&pv, 70.0, 65.0, &CutterOptions { wall: 1.0, height: 14.0, flange: 3.0 }));
+    }
+
+    #[test]
+    fn silhouettes_are_solid() {
+        let o = default_cutter_outline();
+        for style in 0..3 {
+            let m = silhouette(&o, style, 4.0, 1);
+            check_solid(&m);
+        }
     }
 
     #[test]

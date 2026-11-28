@@ -2,6 +2,26 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.14.0 — 2026-11-28
+- **Auto-orient** (Inspector): turns a part to print with the fewest supports and the most
+  on the plate.
+- **Line up and space out**: with several parts selected, line them up Left / Centre /
+  Right, Front / Back, Bottom / Middle / Top, or **space them out evenly**.
+- **Keep only the overlap (intersect)**: replace the selected parts with the space they
+  share.
+- **Hollow it out** (Inspector): any part, with your wall thickness and a drain hole or an
+  open bottom. Shows how much plastic it saves.
+- **Parts list** (View menu): every part with its colour, how many, size, plastic and time,
+  per plate, with totals and a Copy button.
+- **New from template** (File menu): Holiday ornaments ×6, Gridfinity drawer, Home-lab rack
+  starter, Chess set (both colours on two plates), Desk set.
+- **Import from a link** (File menu): Thingiverse pages and direct STL / 3MF / OBJ / zip
+  download links, downloaded in the background.
+- **Printer status** (View menu): progress, time left and finish time, layer, and
+  temperatures from the H2C on your network (needs LAN Only Mode + Developer Mode; read-only).
+- **Photo silhouette** (File menu): trace a pet, person or logo from a photo and make it a
+  cut-out, a two-colour keychain or a standee.
+
 ## 1.13.0 — 2026-11-28
 - **20 new ready-to-print parts**, each with its own settings in the Inspector:
   - Home: **Headphone hanger**, **Coaster** (rings or hexagon pattern, optional raised text),
