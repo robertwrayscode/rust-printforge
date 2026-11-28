@@ -10,6 +10,7 @@ pub mod demo;
 pub mod edges;
 pub mod io;
 pub mod makers;
+pub mod extras;
 pub mod materials;
 pub mod my_parts;
 pub mod sculpt;

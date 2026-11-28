@@ -10,3 +10,6 @@ where low-detail, scaled, and the Female head cut flat under the chin.
 - Penguin: by Oded Stein. CC BY 4.0.
 - Fish: "Blub" by Keenan Crane. Public domain.
 - Goat head: by hugoelec (thingiverse.com/thing:42256), remeshed by Oded Stein. CC BY 3.0.
+- Fox: low-poly fox by PixelMannen, public domain (CC0), from the Khronos glTF Sample Assets.
+- Duck: the COLLADA rubber duck, (c) 2006 Sony, SCEA Shared Source License 1.0, from the
+  Khronos glTF Sample Assets. Modified: converted, smoothed, scaled.

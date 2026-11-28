@@ -3879,7 +3879,7 @@ impl App {
             }
             ui.add_space(4.0);
             ui.label(RichText::new("BASIC SHAPES").size(10.5).strong().color(crate::theme::header()));
-            for cat in ["Basic shapes", "Heads & animals", "Quick makers", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
+            for cat in ["Basic shapes", "Heads & animals", "Quick makers", "Fun", "Signs & labels", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
             if cat != "Basic shapes" {
                 ui.add_space(4.0);
                 ui.label(RichText::new(cat.to_uppercase()).size(10.5).strong().color(crate::theme::header()));
@@ -6226,6 +6226,53 @@ fn shape_params(ui: &mut egui::Ui, s: &mut Shape) {
             ui.add(egui::Slider::new(module, 0.8..=4.0).text("tooth size (module)"));
             ui.add(egui::Slider::new(gap, 0.1..=0.8).text("post gap (mm)"));
             ui.label(RichText::new(format!("Ratio {}:{} = {:.2}", teeth1, teeth2, *teeth2 as f64 / *teeth1 as f64)).small());
+        }
+        Shape::Extra { key, p, text } => {
+            if let Some(e) = crate::extras::info(key) {
+                let mut v = crate::extras::values(key, p);
+                ui.label(RichText::new(e.help).small().weak());
+                if e.text.is_some() {
+                    ui.add(egui::TextEdit::singleline(text).hint_text("Text (leave empty for none)"));
+                }
+                for (i, prm) in e.params.iter().enumerate() {
+                    match prm.kind {
+                        crate::extras::Kind::Num => {
+                            ui.add(egui::Slider::new(&mut v[i], prm.min..=prm.max).text(prm.label));
+                        }
+                        crate::extras::Kind::Int => {
+                            ui.add(egui::Slider::new(&mut v[i], prm.min..=prm.max).step_by(1.0).text(prm.label));
+                        }
+                        crate::extras::Kind::Choice(opts) => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(prm.label);
+                                for (k, o) in opts.iter().enumerate() {
+                                    if ui.selectable_label(v[i] as usize == k, *o).clicked() {
+                                        v[i] = k as f64;
+                                    }
+                                }
+                            });
+                        }
+                        crate::extras::Kind::Colour => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(prm.label);
+                                for c in 0..8u32 {
+                                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                                    ui.painter().rect_filled(r, 3.0, c32(crate::scene::default_filaments().get(c as usize).map(|f| f.color).unwrap_or([128, 128, 128])));
+                                    if v[i] as u32 == c {
+                                        ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, crate::theme::accent()), egui::StrokeKind::Outside);
+                                    }
+                                    if resp.clicked() {
+                                        v[i] = c as f64;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                if *p != v {
+                    *p = v;
+                }
+            }
         }
         Shape::Model { key } => {
             if let Some((_, _, _, credit)) = crate::parts::MODELS.iter().find(|m| m.0 == key) {

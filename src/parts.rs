@@ -8,18 +8,18 @@ use crate::shapes::{extrude, orient_outward, revolve, rounded_box};
 use glam::{DQuat, DVec2, DVec3};
 use std::f64::consts::{PI, TAU};
 
-fn moved(mut m: Mesh, d: DVec3) -> Mesh {
+pub(crate) fn moved(mut m: Mesh, d: DVec3) -> Mesh {
     m.translate(d);
     m
 }
 
 /// Box from min corner to max corner.
-fn cube(min: DVec3, max: DVec3) -> Mesh {
+pub(crate) fn cube(min: DVec3, max: DVec3) -> Mesh {
     moved(rounded_box(max - min, 0.0, 1), DVec3::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0, min.z))
 }
 
 /// Cylinder along Z: centre (x,y), z from z0 to z1.
-fn cyl_z(x: f64, y: f64, r: f64, z0: f64, z1: f64, sides: u32) -> Mesh {
+pub(crate) fn cyl_z(x: f64, y: f64, r: f64, z0: f64, z1: f64, sides: u32) -> Mesh {
     let mut m = revolve(&[(0.0, 0.0), (r, 0.0), (r, z1 - z0), (0.0, z1 - z0)], sides);
     m.weld(1e-9);
     orient_outward(&mut m);
@@ -27,7 +27,7 @@ fn cyl_z(x: f64, y: f64, r: f64, z0: f64, z1: f64, sides: u32) -> Mesh {
 }
 
 /// Cylinder along X: axis at (y, z), x from x0 to x1.
-fn cyl_x(y: f64, z: f64, r: f64, x0: f64, x1: f64, sides: u32) -> Mesh {
+pub(crate) fn cyl_x(y: f64, z: f64, r: f64, x0: f64, x1: f64, sides: u32) -> Mesh {
     let mut m = cyl_z(0.0, 0.0, r, x0, x1, sides);
     for v in &mut m.verts {
         *v = DVec3::new(v.z, v.y + y, -v.x + z);
@@ -37,7 +37,7 @@ fn cyl_x(y: f64, z: f64, r: f64, x0: f64, x1: f64, sides: u32) -> Mesh {
 }
 
 /// Cylinder along Y: axis at (x, z), y from y0 to y1.
-fn cyl_y(x: f64, z: f64, r: f64, y0: f64, y1: f64, sides: u32) -> Mesh {
+pub(crate) fn cyl_y(x: f64, z: f64, r: f64, y0: f64, y1: f64, sides: u32) -> Mesh {
     let mut m = cyl_z(0.0, 0.0, r, y0, y1, sides);
     for v in &mut m.verts {
         *v = DVec3::new(v.x + x, v.z, -v.y + z);
@@ -46,34 +46,34 @@ fn cyl_y(x: f64, z: f64, r: f64, y0: f64, y1: f64, sides: u32) -> Mesh {
     m
 }
 
-fn circle(r: f64, n: usize) -> Vec<DVec2> {
+pub(crate) fn circle(r: f64, n: usize) -> Vec<DVec2> {
     (0..n).map(|i| DVec2::from_angle(TAU * i as f64 / n as f64) * r).collect()
 }
 
-fn hexagon(across_flats: f64) -> Vec<DVec2> {
+pub(crate) fn hexagon(across_flats: f64) -> Vec<DVec2> {
     let r = across_flats / 2.0 / (PI / 6.0).cos();
     (0..6).map(|i| DVec2::from_angle(TAU * i as f64 / 6.0) * r).collect()
 }
 
-fn solid(m: Mesh) -> Mesh {
+pub(crate) fn solid(m: Mesh) -> Mesh {
     let mut m = m;
     m.weld(1e-9);
     orient_outward(&mut m);
     m
 }
 
-fn union(parts: Vec<Mesh>) -> Mesh {
+pub(crate) fn union(parts: Vec<Mesh>) -> Mesh {
     combine(&parts, &[]).mesh
 }
 
-fn cut(a: Mesh, holes: Vec<Mesh>) -> Mesh {
+pub(crate) fn cut(a: Mesh, holes: Vec<Mesh>) -> Mesh {
     combine(&[a], &holes).mesh
 }
 
 // ---------------------------------------------------------------- containers
 
 /// Prism with rounded vertical corners (top and bottom stay flat).
-fn rrect(w: f64, d: f64, h: f64, r: f64) -> Mesh {
+pub(crate) fn rrect(w: f64, d: f64, h: f64, r: f64) -> Mesh {
     let r = r.clamp(0.0, w.min(d) / 2.0 - 0.01);
     let mut pts = Vec::new();
     if r <= 0.01 {
@@ -517,14 +517,14 @@ mod tests {
 
 use crate::shapes::revolve_loop;
 
-fn rev(prof: &[(f64, f64)], sides: u32) -> Mesh {
+pub(crate) fn rev(prof: &[(f64, f64)], sides: u32) -> Mesh {
     let mut m = revolve(prof, sides);
     m.weld(1e-9);
     orient_outward(&mut m);
     m
 }
 
-fn rev_loop(prof: &[(f64, f64)], sides: u32) -> Mesh {
+pub(crate) fn rev_loop(prof: &[(f64, f64)], sides: u32) -> Mesh {
     let mut m = revolve_loop(prof, sides);
     m.weld(1e-9);
     orient_outward(&mut m);
@@ -532,7 +532,7 @@ fn rev_loop(prof: &[(f64, f64)], sides: u32) -> Mesh {
 }
 
 /// Profile drawn in the Y/Z plane, extruded along X from -w/2 to w/2.
-fn yz_extrude(groups: Vec<Vec<DVec2>>, w: f64) -> Mesh {
+pub(crate) fn yz_extrude(groups: Vec<Vec<DVec2>>, w: f64) -> Mesh {
     let mut m = extrude(&[groups], -w / 2.0, w / 2.0);
     for v in &mut m.verts {
         *v = DVec3::new(v.z, v.x, v.y);
@@ -541,7 +541,7 @@ fn yz_extrude(groups: Vec<Vec<DVec2>>, w: f64) -> Mesh {
 }
 
 /// Profile drawn in the X/Z plane, extruded along Y from -d/2 to d/2.
-fn xz_extrude(groups: Vec<Vec<DVec2>>, d: f64) -> Mesh {
+pub(crate) fn xz_extrude(groups: Vec<Vec<DVec2>>, d: f64) -> Mesh {
     let mut m = extrude(&[groups], -d / 2.0, d / 2.0);
     for v in &mut m.verts {
         *v = DVec3::new(v.x, v.z, v.y);
@@ -549,7 +549,7 @@ fn xz_extrude(groups: Vec<Vec<DVec2>>, d: f64) -> Mesh {
     solid(m)
 }
 
-fn arc(cx: f64, cy: f64, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
+pub(crate) fn arc(cx: f64, cy: f64, r: f64, a0: f64, a1: f64, n: usize) -> Vec<DVec2> {
     (0..=n).map(|i| DVec2::new(cx, cy) + DVec2::from_angle(a0 + (a1 - a0) * i as f64 / n as f64) * r).collect()
 }
 
@@ -1292,11 +1292,11 @@ mod thread_tests {
 
 // ---- print-in-place moving parts
 
-fn prism2d(poly: Vec<DVec2>, z0: f64, z1: f64) -> Mesh {
+pub(crate) fn prism2d(poly: Vec<DVec2>, z0: f64, z1: f64) -> Mesh {
     solid(extrude(&[vec![poly]], z0, z1))
 }
 
-fn rect2d(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<DVec2> {
+pub(crate) fn rect2d(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<DVec2> {
     vec![DVec2::new(x0, y0), DVec2::new(x1, y0), DVec2::new(x1, y1), DVec2::new(x0, y1)]
 }
 
@@ -1949,7 +1949,7 @@ fn head_scan() -> Mesh {
 }
 
 /// One step of Loop subdivision (smooths and quadruples a closed mesh).
-fn loop_subdivide(m: &Mesh) -> Mesh {
+pub(crate) fn loop_subdivide(m: &Mesh) -> Mesh {
     use std::collections::HashMap;
     let mut opp: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
     let mut nb: Vec<Vec<u32>> = vec![vec![]; m.verts.len()];
@@ -2033,7 +2033,7 @@ fn build_head() -> Mesh {
 // ------------------------------------------------------------------ ready-made models
 
 /// Ready-made models: (key, name, size of the longest side in mm, credit).
-pub const MODELS: [(&str, &str, f64, &str); 7] = [
+pub const MODELS: [(&str, &str, f64, &str); 9] = [
     ("nefertiti", "Female head", 70.0, "Bust of Nefertiti, scanned by Nora Al-Badri and Jan Nikolai Nelles (2016), public domain"),
     ("cat", "Cat", 80.0, "Cat by billyd (Thingiverse 1565405), remeshed by Oded Stein, CC BY 4.0"),
     ("spot", "Cow", 60.0, "Spot the cow by Keenan Crane, public domain"),
@@ -2041,6 +2041,8 @@ pub const MODELS: [(&str, &str, f64, &str); 7] = [
     ("penguin", "Penguin", 50.0, "Penguin by Oded Stein, CC BY 4.0"),
     ("fish", "Fish", 70.0, "Blub the fish by Keenan Crane, public domain"),
     ("goathead", "Goat head", 60.0, "Goat head by hugoelec (Thingiverse 42256), remeshed by Oded Stein, CC BY 3.0"),
+    ("fox", "Fox", 80.0, "Low-poly fox by PixelMannen, public domain (CC0), from the Khronos glTF samples"),
+    ("duck", "Duck", 50.0, "The COLLADA rubber duck, (c) 2006 Sony, SCEA Shared Source License 1.0"),
 ];
 
 fn model_bytes(key: &str) -> Option<&'static [u8]> {
@@ -2052,6 +2054,8 @@ fn model_bytes(key: &str) -> Option<&'static [u8]> {
         "penguin" => include_bytes!("../assets/models/penguin.bin"),
         "fish" => include_bytes!("../assets/models/fish.bin"),
         "goathead" => include_bytes!("../assets/models/goathead.bin"),
+        "fox" => include_bytes!("../assets/models/fox.bin"),
+        "duck" => include_bytes!("../assets/models/duck.bin"),
         _ => return None,
     })
 }

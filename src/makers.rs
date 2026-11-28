@@ -306,7 +306,7 @@ pub struct KeychainOptions<'a> {
 }
 
 /// Text outlines scaled so the text is `h` mm tall, bottom-left at the origin.
-fn text_mm(text: &str, font: FontChoice, h: f64) -> Vec<Vec<DVec2>> {
+pub(crate) fn text_mm(text: &str, font: FontChoice, h: f64) -> Vec<Vec<DVec2>> {
     let groups = text_polygons(text, font, 0.0);
     let all: Vec<DVec2> = groups.iter().flatten().flatten().copied().collect();
     if all.is_empty() {

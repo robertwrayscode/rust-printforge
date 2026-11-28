@@ -2,6 +2,21 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.13.0 — 2026-11-28
+- **20 new ready-to-print parts**, each with its own settings in the Inspector:
+  - Home: **Headphone hanger**, **Coaster** (rings or hexagon pattern, optional raised text),
+    **Drawer divider** (slot them into a grid), **Self-watering pot** (pot + water tank),
+    **Key rack**.
+  - Home lab: **10-inch rack panel** (blank, keystone or vented; 1–4U), **Tablet stand**,
+    **Under-desk cable tray**.
+  - Hardware: **GT2 pulley**, **Thumb knob** (M3–M8 nut pocket), **Slide bolt latch**
+    (prints in place).
+  - Fun: **D6** and **D20** dice, **Ornament** (bauble, star, tree or disc with a name),
+    **Chess pieces** (all six, one scale), **Checker**, **Gyroscope spinner** (prints in place).
+  - Signs & labels: **Name plate / sign**, **Clip-on bin label**, **Braille label**.
+- **More animals:** Fox and Duck.
+- Thumbnails for parts are drawn at their real proportions.
+
 ## 1.12.0 — 2026-11-28
 - New **Heads & animals** section in Shapes: Male head, **Female head** (Nefertiti bust,
   neck cut off with a flat base), **Cat, Cow, Koala, Penguin, Fish, Goat head**. Each can be

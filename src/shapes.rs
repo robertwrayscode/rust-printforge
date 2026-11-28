@@ -73,6 +73,8 @@ pub enum Shape {
     Head,
     /// A ready-made model (see parts::MODELS).
     Model { key: String },
+    /// A part from the extras table (see extras::EXTRAS). `p` = settings, `text` if it takes text.
+    Extra { key: String, #[serde(default)] p: Vec<f64>, #[serde(default)] text: String },
     /// Name keychain. ring: 0 none, 1 left, 2 top.
     Keychain { text: String, font: FontChoice, letter_h: f64, border: f64, thick: f64, raise: f64, ring: u32, text_color: u32 },
     /// Cookie cutter following a drawn or traced outline.
@@ -155,6 +157,26 @@ pub const LIBRARY: &[ShapeInfo] = &[
     ShapeInfo { category: "Mounting", name: "Keyhole plate", shape: || Shape::KeyholePlate, default_size: [60.0, 30.0, 4.0] },
     ShapeInfo { category: "Mounting", name: "Cable comb", shape: || Shape::CableComb { slots: 5, cable: 5.0 }, default_size: [45.0, 10.0, 12.0] },
     ShapeInfo { category: "Mounting", name: "Desk grommet", shape: || Shape::Grommet { hole: 50.0 }, default_size: [60.0, 60.0, 20.0] },
+    ShapeInfo { category: "Home & storage", name: "Headphone hanger", shape: || Shape::Extra { key: "headphone_hanger".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Home & storage", name: "Coaster", shape: || Shape::Extra { key: "coaster".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Home & storage", name: "Drawer divider", shape: || Shape::Extra { key: "drawer_divider".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Home & storage", name: "Self-watering pot", shape: || Shape::Extra { key: "self_watering_pot".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Home & storage", name: "Key rack", shape: || Shape::Extra { key: "key_rack".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Electronics", name: "10-inch rack panel", shape: || Shape::Extra { key: "rack_panel".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Electronics", name: "Tablet stand", shape: || Shape::Extra { key: "tablet_stand".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Electronics", name: "Under-desk cable tray", shape: || Shape::Extra { key: "cable_tray".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Hardware", name: "GT2 pulley", shape: || Shape::Extra { key: "gt2_pulley".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Hardware", name: "Thumb knob", shape: || Shape::Extra { key: "thumb_knob".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Hardware", name: "Slide bolt latch", shape: || Shape::Extra { key: "slide_bolt".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Fun", name: "Dice (D6)", shape: || Shape::Extra { key: "d6".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Fun", name: "Dice (D20)", shape: || Shape::Extra { key: "d20".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Fun", name: "Ornament", shape: || Shape::Extra { key: "ornament".into(), p: vec![], text: "Robert".into() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Fun", name: "Chess piece", shape: || Shape::Extra { key: "chess".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Fun", name: "Checker", shape: || Shape::Extra { key: "checker".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Moving parts", name: "Gyroscope spinner", shape: || Shape::Extra { key: "gyroscope".into(), p: vec![], text: String::new() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Signs & labels", name: "Name plate / sign", shape: || Shape::Extra { key: "name_plate".into(), p: vec![], text: "Robert Wray".into() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Signs & labels", name: "Clip-on bin label", shape: || Shape::Extra { key: "bin_label".into(), p: vec![], text: "SCREWS".into() }, default_size: [30.0, 30.0, 20.0] },
+    ShapeInfo { category: "Signs & labels", name: "Braille label", shape: || Shape::Extra { key: "braille".into(), p: vec![], text: "pantry".into() }, default_size: [30.0, 30.0, 20.0] },
     ShapeInfo { category: "Heads & animals", name: "Male head", shape: || Shape::Head, default_size: [44.4, 57.0, 55.0] },
     ShapeInfo { category: "Heads & animals", name: "Female head", shape: || Shape::Model { key: "nefertiti".into() }, default_size: [40.0, 50.0, 70.0] },
     ShapeInfo { category: "Heads & animals", name: "Cat", shape: || Shape::Model { key: "cat".into() }, default_size: [30.0, 80.0, 70.0] },
@@ -162,6 +184,8 @@ pub const LIBRARY: &[ShapeInfo] = &[
     ShapeInfo { category: "Heads & animals", name: "Koala", shape: || Shape::Model { key: "koala".into() }, default_size: [25.0, 60.0, 35.0] },
     ShapeInfo { category: "Heads & animals", name: "Penguin", shape: || Shape::Model { key: "penguin".into() }, default_size: [30.0, 25.0, 50.0] },
     ShapeInfo { category: "Heads & animals", name: "Fish", shape: || Shape::Model { key: "fish".into() }, default_size: [25.0, 70.0, 40.0] },
+    ShapeInfo { category: "Heads & animals", name: "Fox", shape: || Shape::Model { key: "fox".into() }, default_size: [20.0, 80.0, 45.0] },
+    ShapeInfo { category: "Heads & animals", name: "Duck", shape: || Shape::Model { key: "duck".into() }, default_size: [40.0, 50.0, 45.0] },
     ShapeInfo { category: "Heads & animals", name: "Goat head", shape: || Shape::Model { key: "goathead".into() }, default_size: [60.0, 55.0, 60.0] },
     ShapeInfo { category: "Quick makers", name: "Name keychain", shape: || Shape::Keychain { text: "Robert".into(), font: FontChoice::Sans, letter_h: 12.0, border: 3.0, thick: 3.0, raise: 1.5, ring: 1, text_color: 1 }, default_size: [70.0, 22.0, 4.5] },
     ShapeInfo { category: "Quick makers", name: "Cookie cutter", shape: || Shape::CookieCutter { pts: crate::makers::default_cutter_outline(), round: vec![], wall: 1.0, height: 14.0, flange: 3.0 }, default_size: [72.0, 64.0, 14.0] },
@@ -259,6 +283,7 @@ impl Shape {
             Shape::FlexiJoint { .. } => "Side-to-side joint",
             Shape::Head => "Head",
             Shape::Model { key } => crate::parts::MODELS.iter().find(|m| m.0 == key).map(|m| m.1).unwrap_or("Model"),
+            Shape::Extra { key, .. } => crate::extras::info(key).map(|e| e.name).unwrap_or("Part"),
             Shape::Keychain { .. } => "Name keychain",
             Shape::CookieCutter { .. } => "Cookie cutter",
             Shape::QrCode { wifi: true, .. } => "Wi-Fi QR code",
@@ -296,6 +321,10 @@ impl Shape {
             }
             Shape::Model { key } => {
                 let b = crate::parts::model(key)?.bounds();
+                Some(b.max - b.min)
+            }
+            Shape::Extra { key, p, text } => {
+                let b = crate::extras::build(key, p, text)?.bounds();
                 Some(b.max - b.min)
             }
             Shape::Head => {
@@ -512,6 +541,7 @@ impl Shape {
             Shape::FlexiJoint { width, gap, swing, kind } => joint(*kind, *width, *gap, *swing),
             Shape::Head => human_head(),
             Shape::Model { key } => crate::parts::model(key)?,
+            Shape::Extra { key, p, text } => crate::extras::build(key, p, text)?,
             Shape::Keychain { text, font, letter_h, border, thick, raise, ring, text_color } => {
                 let m = crate::makers::keychain(&crate::makers::KeychainOptions {
                     text,
@@ -987,3 +1017,4 @@ pub fn nest_contours(contours: Vec<Vec<DVec2>>) -> Vec<Vec<Vec<DVec2>>> {
     }
     groups
 }
+

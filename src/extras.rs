@@ -1,0 +1,962 @@
+//! More ready-to-print parts, described by a table of settings so each one gets its
+//! Inspector controls automatically: home, home-lab, mechanical, fun, signs.
+
+use crate::mesh::Mesh;
+use crate::parts::{arc, circle, cube, cut, cyl_x, cyl_y, cyl_z, hexagon, moved, prism2d, rect2d, rev, rev_loop, rrect, solid, union, xz_extrude, yz_extrude};
+use crate::shapes::{extrude, nest_contours, rounded_box, FontChoice};
+use glam::{DQuat, DVec2, DVec3};
+use std::f64::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Num,
+    Int,
+    /// a filament number, shown as colour swatches
+    Colour,
+    /// one of the listed options (value = index)
+    Choice(&'static [&'static str]),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Param {
+    pub label: &'static str,
+    pub min: f64,
+    pub max: f64,
+    pub def: f64,
+    pub kind: Kind,
+}
+
+const fn num(label: &'static str, min: f64, max: f64, def: f64) -> Param {
+    Param { label, min, max, def, kind: Kind::Num }
+}
+const fn int(label: &'static str, min: f64, max: f64, def: f64) -> Param {
+    Param { label, min, max, def, kind: Kind::Int }
+}
+const fn colour(label: &'static str, def: f64) -> Param {
+    Param { label, min: 0.0, max: 23.0, def, kind: Kind::Colour }
+}
+const fn choice(label: &'static str, opts: &'static [&'static str], def: f64) -> Param {
+    Param { label, min: 0.0, max: (opts.len() - 1) as f64, def, kind: Kind::Choice(opts) }
+}
+
+pub struct Extra {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub params: &'static [Param],
+    /// default text, if the part takes text
+    pub text: Option<&'static str>,
+    pub help: &'static str,
+}
+
+const BOLTS: &[&str] = &["M3", "M4", "M5", "M6", "M8"];
+
+pub const EXTRAS: &[Extra] = &[
+    // ---- home
+    Extra { key: "headphone_hanger", name: "Headphone hanger", category: "Home & storage", params: &[num("drop (mm)", 25.0, 80.0, 40.0), num("arm (mm)", 35.0, 80.0, 55.0), num("width (mm)", 15.0, 40.0, 25.0)], text: None, help: "Screws under a desk. Prints lying on its side (as shown) so the hook is strong." },
+    Extra { key: "coaster", name: "Coaster", category: "Home & storage", params: &[num("diameter (mm)", 70.0, 120.0, 95.0), num("thickness (mm)", 3.0, 8.0, 4.0), choice("pattern", &["Plain", "Rings", "Hexagons"], 1.0), colour("text colour", 1.0)], text: Some(""), help: "A rim keeps drips in. Type text to raise it in a second colour." },
+    Extra { key: "drawer_divider", name: "Drawer divider", category: "Home & storage", params: &[num("length (mm)", 60.0, 320.0, 200.0), num("height (mm)", 20.0, 100.0, 50.0), num("slot spacing (mm)", 20.0, 150.0, 60.0)], text: None, help: "Print two or more. Turn one upside down and slot them together to make a grid." },
+    Extra { key: "self_watering_pot", name: "Self-watering pot", category: "Home & storage", params: &[num("diameter (mm)", 60.0, 160.0, 100.0), num("height (mm)", 60.0, 160.0, 100.0)], text: None, help: "Two pieces: the pot sits in the water tank. Thread a cotton cord through the middle hole as a wick; top up through the notch." },
+    Extra { key: "key_rack", name: "Key rack", category: "Home & storage", params: &[int("hooks", 2.0, 8.0, 4.0), num("hook spacing (mm)", 20.0, 50.0, 30.0)], text: None, help: "Two countersunk screw holes. Prints flat on its back." },
+    // ---- home lab
+    Extra { key: "rack_panel", name: "10-inch rack panel", category: "Electronics", params: &[int("height (U)", 1.0, 4.0, 1.0), choice("type", &["Blank", "Keystone", "Vented"], 1.0), int("keystone jacks", 1.0, 12.0, 8.0)], text: None, help: "For 10-inch racks (254 mm). 19-inch panels are too wide for the H2C bed in one piece. Keystone holes fit standard snap-in jacks." },
+    Extra { key: "tablet_stand", name: "Tablet stand", category: "Electronics", params: &[num("width (mm)", 50.0, 200.0, 120.0), num("angle (°)", 50.0, 80.0, 65.0), num("device thickness (mm)", 6.0, 16.0, 11.0)], text: None, help: "Prints lying on its side (as shown) for strength. Stand it up to use it." },
+    Extra { key: "cable_tray", name: "Under-desk cable tray", category: "Electronics", params: &[num("length (mm)", 100.0, 320.0, 250.0), num("width (mm)", 40.0, 120.0, 70.0), num("depth (mm)", 30.0, 80.0, 45.0)], text: None, help: "Prints upside down (flanges on the plate). Screw the flanges under the desk." },
+    // ---- mechanical
+    Extra { key: "gt2_pulley", name: "GT2 pulley", category: "Hardware", params: &[int("teeth", 16.0, 60.0, 20.0), num("bore (mm)", 3.0, 8.0, 5.0), choice("belt", &["6 mm", "9 mm"], 0.0)], text: None, help: "For GT2 timing belts (2 mm pitch). M3 set-screw hole in the hub." },
+    Extra { key: "thumb_knob", name: "Thumb knob", category: "Hardware", params: &[choice("bolt", BOLTS, 1.0), num("diameter (mm)", 14.0, 45.0, 24.0), num("height (mm)", 8.0, 25.0, 12.0)], text: None, help: "Push a hex nut (or bolt head) into the pocket underneath." },
+    Extra { key: "slide_bolt", name: "Slide bolt latch", category: "Hardware", params: &[num("length (mm)", 40.0, 100.0, 60.0), num("gap (mm)", 0.2, 0.6, 0.35)], text: None, help: "Prints in place: the bolt slides in its guides straight off the plate. The small block is the catch for the door frame." },
+    // ---- fun
+    Extra { key: "d6", name: "Dice (D6)", category: "Fun", params: &[num("size (mm)", 12.0, 30.0, 16.0)], text: None, help: "Rounded die with sunk pips; opposite sides add up to 7. Paint the pips or leave them plain." },
+    Extra { key: "d20", name: "Dice (D20)", category: "Fun", params: &[num("size (mm)", 16.0, 35.0, 22.0)], text: None, help: "Numbers sunk into every face; opposite faces add up to 21. 6. and 9. have a dot so you can tell them apart." },
+    Extra { key: "ornament", name: "Ornament", category: "Fun", params: &[choice("shape", &["Bauble", "Star", "Tree", "Disc"], 0.0), num("size (mm)", 40.0, 100.0, 65.0), colour("text colour", 2.0)], text: Some("Robert"), help: "Flat holiday ornament with a hanging loop. The name is raised in a second colour." },
+    Extra { key: "chess", name: "Chess piece", category: "Fun", params: &[choice("piece", &["Pawn", "Rook", "Knight", "Bishop", "Queen", "King"], 0.0), num("king height (mm)", 40.0, 120.0, 70.0)], text: None, help: "All pieces share one scale: set the king height and every piece matches." },
+    Extra { key: "checker", name: "Checker", category: "Fun", params: &[num("diameter (mm)", 20.0, 45.0, 30.0), choice("style", &["Plain", "King"], 0.0)], text: None, help: "Stackable checkers piece with a ridged edge." },
+    Extra { key: "gyroscope", name: "Gyroscope spinner", category: "Moving parts", params: &[num("diameter (mm)", 40.0, 90.0, 60.0), int("rings", 3.0, 6.0, 4.0)], text: None, help: "Prints in place: nested rings on cone pins that spin on different axes. Flick the inner rings after printing to free them." },
+    // ---- signs
+    Extra { key: "name_plate", name: "Name plate / sign", category: "Signs & labels", params: &[num("width (mm)", 60.0, 250.0, 140.0), num("height (mm)", 25.0, 90.0, 45.0), colour("text colour", 1.0), choice("mounting", &["None", "Two screws"], 1.0)], text: Some("Robert Wray"), help: "Raised border and text in a second colour." },
+    Extra { key: "bin_label", name: "Clip-on bin label", category: "Signs & labels", params: &[num("width (mm)", 20.0, 80.0, 38.0), num("wall (mm)", 0.8, 3.0, 1.2), colour("text colour", 1.0)], text: Some("SCREWS"), help: "Clips over a bin or box wall: set 'wall' to the wall thickness. Prints standing up, as shown." },
+    Extra { key: "braille", name: "Braille label", category: "Signs & labels", params: &[colour("dot colour", 0.0)], text: Some("pantry"), help: "Standard Braille spacing (grade 1: letters, numbers, . and ,). Capitals are written as lower case." },
+];
+
+pub fn info(key: &str) -> Option<&'static Extra> {
+    EXTRAS.iter().find(|e| e.key == key)
+}
+
+/// The settings for a part, filling in defaults and keeping them in range.
+pub fn values(key: &str, p: &[f64]) -> Vec<f64> {
+    let Some(e) = info(key) else { return p.to_vec() };
+    e.params
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let v = p.get(i).copied().unwrap_or(s.def).clamp(s.min, s.max);
+            if matches!(s.kind, Kind::Num) { v } else { v.round() }
+        })
+        .collect()
+}
+
+pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
+    let v = values(key, p);
+    let m = match key {
+        "headphone_hanger" => headphone_hanger(v[0], v[1], v[2]),
+        "coaster" => coaster(v[0], v[1], v[2] as usize, v[3] as u8, text),
+        "drawer_divider" => drawer_divider(v[0], v[1], v[2]),
+        "self_watering_pot" => self_watering_pot(v[0], v[1]),
+        "key_rack" => key_rack(v[0] as usize, v[1]),
+        "rack_panel" => rack_panel(v[0] as usize, v[1] as usize, v[2] as usize),
+        "tablet_stand" => tablet_stand(v[0], v[1], v[2]),
+        "cable_tray" => cable_tray(v[0], v[1], v[2]),
+        "gt2_pulley" => gt2_pulley(v[0] as usize, v[1], if v[2] > 0.5 { 9.0 } else { 6.0 }),
+        "thumb_knob" => thumb_knob(v[0] as usize, v[1], v[2]),
+        "slide_bolt" => slide_bolt(v[0], v[1]),
+        "d6" => d6(v[0]),
+        "d20" => d20(v[0]),
+        "ornament" => ornament(v[0] as usize, v[1], v[2] as u8, text),
+        "chess" => chess(v[0] as usize, v[1]),
+        "checker" => checker(v[0], v[1] > 0.5),
+        "gyroscope" => gyroscope(v[0], v[1] as usize),
+        "name_plate" => name_plate(v[0], v[1], v[2] as u8, v[3] > 0.5, text),
+        "bin_label" => bin_label(v[0], v[1], v[2] as u8, text),
+        "braille" => braille(text, v[0] as u8),
+        _ => return None,
+    };
+    if m.tris.is_empty() {
+        return None;
+    }
+    // sit on the plate, centred
+    let b = m.bounds();
+    Some(moved(m, DVec3::new(-b.center().x, -b.center().y, -b.min.z)))
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn coloured(mut m: Mesh, c: u8) -> Mesh {
+    m.colors = vec![c; m.tris.len()];
+    m
+}
+
+fn sphere(c: DVec3, r: f64, sides: u32) -> Mesh {
+    let n = 16;
+    let prof: Vec<(f64, f64)> = (0..=n).map(|k| {
+        let a = -PI / 2.0 + PI * k as f64 / n as f64;
+        (r * a.cos().max(0.0), r * a.sin())
+    }).collect();
+    let mut p = prof;
+    p[0].0 = 0.0;
+    p[n].0 = 0.0;
+    moved(rev(&p, sides), c)
+}
+
+/// Rotate and move a mesh (rotation keeps it inside-out-correct).
+fn xform(mut m: Mesh, q: DQuat, t: DVec3) -> Mesh {
+    for v in &mut m.verts {
+        *v = q * *v + t;
+    }
+    m
+}
+
+/// Cone (or cylinder) from `base` along unit `dir`.
+fn cone(base: DVec3, dir: DVec3, len: f64, r0: f64, r1: f64) -> Mesh {
+    let m = rev(&[(0.0, 0.0), (r0, 0.0), (r1.max(0.0), len), (0.0, len)], 32);
+    xform(m, DQuat::from_rotation_arc(DVec3::Z, dir.normalize()), base)
+}
+
+/// Text outlines `h` mm tall, centred on the origin; shrunk to fit `max_w` if given.
+fn text_outlines(text: &str, h: f64, max_w: f64) -> Vec<Vec<DVec2>> {
+    let t = text.trim();
+    if t.is_empty() {
+        return vec![];
+    }
+    let mut c = crate::makers::text_mm(t, FontChoice::Sans, h);
+    let (mut mn, mut mx) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
+    for p in c.iter().flatten() {
+        mn = mn.min(*p);
+        mx = mx.max(*p);
+    }
+    let w = mx.x - mn.x;
+    let s = if max_w > 0.0 && w > max_w { max_w / w } else { 1.0 };
+    let mid = (mn + mx) / 2.0;
+    for p in c.iter_mut().flatten() {
+        *p = (*p - mid) * s;
+    }
+    c
+}
+
+fn text_solid(text: &str, h: f64, max_w: f64, z0: f64, z1: f64) -> Mesh {
+    let c = text_outlines(text, h, max_w);
+    if c.is_empty() {
+        return Mesh::new();
+    }
+    solid(extrude(&nest_contours(c), z0, z1))
+}
+
+fn countersink(x: f64, y: f64, top: f64, r: f64) -> Mesh {
+    union(vec![cyl_z(x, y, r, -1.0, top + 1.0, 24), moved(rev(&[(0.0, 0.0), (r, 0.0), (r * 2.1, r * 1.1), (r * 2.1, r * 1.1 + 1.0), (0.0, r * 1.1 + 1.0)], 24), DVec3::new(x, y, top - r * 1.1))])
+}
+
+fn poly(pts: &[(f64, f64)]) -> Vec<DVec2> {
+    pts.iter().map(|p| DVec2::new(p.0, p.1)).collect()
+}
+
+// ------------------------------------------------------------------ home
+
+fn headphone_hanger(drop: f64, arm: f64, w: f64) -> Mesh {
+    // drawn side-on in X/Y, w thick in Z (prints lying down)
+    let x0 = -30.0;
+    let parts = vec![
+        cube(DVec3::new(x0, 0.0, 0.0), DVec3::new(x0 + 6.0, drop + 5.0, w)),
+        cube(DVec3::new(x0, drop, 0.0), DVec3::new(30.0, drop + 5.0, w)),
+        cube(DVec3::new(x0, 0.0, 0.0), DVec3::new(x0 + arm, 6.0, w)),
+        cube(DVec3::new(x0 + arm - 6.0, 0.0, 0.0), DVec3::new(x0 + arm, 14.0, w)),
+        prism2d(poly(&[(x0 + 5.0, 5.0), (x0 + 18.0, 5.0), (x0 + 5.0, 18.0)]), 0.0, w),
+        prism2d(poly(&[(x0 + 5.0, drop + 1.0), (x0 + 5.0, drop - 12.0), (x0 + 18.0, drop + 1.0)]), 0.0, w),
+    ];
+    let mut holes = vec![];
+    for x in [0.0, 22.0] {
+        holes.push(cyl_y(x, w / 2.0, 2.2, drop - 1.0, drop + 6.0, 24));
+        // countersink on the underside of the plate (the screw head side), facing -Y
+        let cs = rev(&[(0.0, -0.5), (4.6, -0.5), (4.6, 0.0), (2.2, 2.4), (0.0, 2.4)], 24);
+        holes.push(xform(cs, DQuat::from_rotation_arc(DVec3::Z, DVec3::Y), DVec3::new(x, drop, w / 2.0)));
+    }
+    cut(union(parts), holes)
+}
+
+fn coaster(d: f64, t: f64, pattern: usize, col: u8, text: &str) -> Mesh {
+    let r = d / 2.0;
+    let base = union(vec![cyl_z(0.0, 0.0, r, 0.0, t, 120), rev_loop(&[(r - 3.0, t - 0.1), (r, t - 0.1), (r, t + 1.2), (r - 3.0, t + 1.2)], 120)]);
+    let mut grooves = vec![];
+    match pattern {
+        1 => {
+            let mut rr = 7.0;
+            while rr < r - 6.0 {
+                grooves.push(rev_loop(&[(rr - 0.6, t - 0.6), (rr + 0.6, t - 0.6), (rr + 0.6, t + 0.5), (rr - 0.6, t + 0.5)], 96));
+                rr += 6.0;
+            }
+        }
+        2 => {
+            let (sx, sy) = (10.0, 10.0 * (3f64).sqrt() / 2.0);
+            let n = (r / sy) as i32 + 1;
+            for j in -n..=n {
+                for i in -n..=n {
+                    let x = i as f64 * sx + if j % 2 != 0 { sx / 2.0 } else { 0.0 };
+                    let y = j as f64 * sy;
+                    if (x * x + y * y).sqrt() < r - 9.0 {
+                        let h: Vec<DVec2> = hexagon(8.0).iter().map(|p| *p + DVec2::new(x, y)).collect();
+                        grooves.push(prism2d(h, t - 0.6, t + 0.5));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let body = if grooves.is_empty() { base } else { cut(base, grooves) };
+    let txt = text_solid(text, (r * 0.3).min(14.0), r * 1.3, t - 0.2, t + 1.0);
+    if txt.tris.is_empty() {
+        body
+    } else {
+        union(vec![body, coloured(txt, col)])
+    }
+}
+
+fn drawer_divider(l: f64, h: f64, spacing: f64) -> Mesh {
+    let t = 2.0;
+    let strip = cube(DVec3::new(0.0, 0.0, 0.0), DVec3::new(l, h, t));
+    let mut slots = vec![];
+    let mut x = spacing;
+    while x < l - 5.0 {
+        slots.push(cube(DVec3::new(x - (t + 0.4) / 2.0, h / 2.0, -1.0), DVec3::new(x + (t + 0.4) / 2.0, h + 1.0, t + 1.0)));
+        x += spacing;
+    }
+    if slots.is_empty() { strip } else { cut(strip, slots) }
+}
+
+fn self_watering_pot(d: f64, h: f64) -> Mesh {
+    let r = d / 2.0;
+    let (wall, gap) = (2.0, 0.6);
+    let hr = 0.4 * h;
+    // water tank, with a fill notch
+    let tank = rev(&[(0.0, 0.0), (r, 0.0), (r, hr), (r - wall, hr), (r - wall, wall), (0.0, wall)], 120);
+    let notch = cube(DVec3::new(r - wall - 1.0, -8.0, hr - 14.0), DVec3::new(r + 1.0, 8.0, hr + 1.0));
+    let tank = cut(tank, vec![notch]);
+    // pot: hangs in the tank on a chamfered rim
+    let rp = r - wall - gap;
+    let fz = 0.75 * hr;
+    let rim = r + 1.0;
+    let pot = rev(
+        &[(0.0, 0.0), (rp, 0.0), (rp, fz - (rim - rp)), (rim, fz), (rim, fz + 2.0), (rp, fz + 2.0), (rp, h), (rp - wall, h), (rp - wall, wall), (0.0, wall)],
+        120,
+    );
+    let mut holes = vec![cyl_z(0.0, 0.0, 4.5, -1.0, wall + 1.0, 32)];
+    for k in 0..6 {
+        let a = TAU * k as f64 / 6.0;
+        holes.push(cyl_z(rp * 0.55 * a.cos(), rp * 0.55 * a.sin(), 1.6, -1.0, wall + 1.0, 16));
+    }
+    let pot = cut(pot, holes);
+    union(vec![tank, moved(pot, DVec3::new(2.0 * r + 8.0, 0.0, 0.0))])
+}
+
+fn key_rack(n: usize, spacing: f64) -> Mesh {
+    let w = n as f64 * spacing + 16.0;
+    let plate = rrect(w, 44.0, 5.0, 5.0);
+    let mut parts = vec![plate];
+    for i in 0..n {
+        let x = -w / 2.0 + 8.0 + spacing * (i as f64 + 0.5);
+        let hook = yz_extrude(vec![poly(&[(-3.0, 4.0), (3.0, 4.0), (3.0, 14.0), (9.0, 20.0), (9.0, 24.0), (-3.0, 24.0)])], 6.0);
+        parts.push(moved(hook, DVec3::new(x, -8.0, 0.0)));
+    }
+    let body = union(parts);
+    cut(body, vec![countersink(-w / 2.0 + 10.0, 14.0, 5.0, 2.2), countersink(w / 2.0 - 10.0, 14.0, 5.0, 2.2)])
+}
+
+// ------------------------------------------------------------------ home lab
+
+fn obround(cx: f64, cy: f64, len: f64, r: f64, z0: f64, z1: f64) -> Mesh {
+    let mut pts = arc(cx + len / 2.0, cy, r, -PI / 2.0, PI / 2.0, 12);
+    pts.extend(arc(cx - len / 2.0, cy, r, PI / 2.0, 1.5 * PI, 12));
+    prism2d(pts, z0, z1)
+}
+
+fn rack_panel(u: usize, kind: usize, jacks: usize) -> Mesh {
+    let w = 254.0;
+    let h = u as f64 * 44.45 - 0.8;
+    let t = if kind == 1 { 2.2 } else { 3.0 };
+    let mut parts = vec![cube(DVec3::new(-w / 2.0, -h / 2.0, 0.0), DVec3::new(w / 2.0, h / 2.0, t))];
+    // stiffening ribs behind, between the ears
+    for y in [-h / 2.0, h / 2.0 - 2.0] {
+        parts.push(cube(DVec3::new(-104.0, y, 0.0), DVec3::new(104.0, y + 2.0, 12.0)));
+    }
+    if kind == 1 {
+        // keystone jacks need a thin face but the rest can be thicker: frame around them
+        parts.push(cube(DVec3::new(-104.0, -h / 2.0, 0.0), DVec3::new(-102.0, h / 2.0, 12.0)));
+        parts.push(cube(DVec3::new(102.0, -h / 2.0, 0.0), DVec3::new(104.0, h / 2.0, 12.0)));
+    }
+    let body = union(parts);
+    let mut holes = vec![];
+    let top = h / 2.0 + 0.4;
+    for k in 0..u {
+        for off in [6.35, 38.1] {
+            let y = top - k as f64 * 44.45 - off;
+            for x in [-118.25, 118.25] {
+                holes.push(obround(x, y, 4.0, 3.25, -1.0, t + 1.0));
+            }
+        }
+    }
+    match kind {
+        1 => {
+            let n = jacks.clamp(1, 12) as f64;
+            let (kw, kh, gap) = (14.9, 16.3, 5.5);
+            let total = n * kw + (n - 1.0) * gap;
+            for i in 0..jacks.clamp(1, 12) {
+                let x = -total / 2.0 + kw / 2.0 + i as f64 * (kw + gap);
+                holes.push(cube(DVec3::new(x - kw / 2.0, -kh / 2.0, -1.0), DVec3::new(x + kw / 2.0, kh / 2.0, t + 1.0)));
+            }
+        }
+        2 => {
+            let mut x = -95.0;
+            while x <= 95.0 {
+                let sl = cube(DVec3::new(x - 1.6, -(h / 2.0 - 9.0), -1.0), DVec3::new(x + 1.6, h / 2.0 - 9.0, t + 1.0));
+                holes.push(sl);
+                x += 6.5;
+            }
+        }
+        _ => {}
+    }
+    cut(body, holes)
+}
+
+fn tablet_stand(width: f64, angle: f64, slot: f64) -> Mesh {
+    let a = angle.to_radians();
+    let d = DVec2::new(-a.cos(), a.sin());
+    let n = DVec2::new(-a.sin(), -a.cos());
+    let lip_x = 30.0;
+    let p0 = DVec2::new(lip_x - slot, 6.0);
+    let len = 95.0;
+    let p1 = p0 + d * len;
+    let base_back = (p1 + n * 6.0).x.min(-30.0) - 4.0;
+    let q = p0 + d * (len * 0.55);
+    let parts = vec![
+        prism2d(rect2d(base_back, 0.0, lip_x + 6.0, 6.0), 0.0, width),
+        prism2d(rect2d(lip_x, 0.0, lip_x + 6.0, 20.0), 0.0, width),
+        prism2d(vec![p0, p1, p1 + n * 6.0, p0 + n * 6.0], 0.0, width),
+        prism2d(vec![DVec2::new(base_back, 0.0), DVec2::new(base_back + 8.0, 0.0), q + n * 5.0, q + n * 5.0 + d * 8.0], 0.0, width),
+    ];
+    // a cable hole through the base for charging
+    let cable = cube(DVec3::new(lip_x - slot - 2.0, -1.0, width / 2.0 - 7.0), DVec3::new(lip_x + 1.0, 7.0, width / 2.0 + 7.0));
+    cut(union(parts), vec![cable])
+}
+
+fn cable_tray(l: f64, w: f64, d: f64) -> Mesh {
+    let t = 2.5;
+    let c = 10.0f64.min(w / 3.0);
+    let outer = yz_extrude(vec![poly(&[(-w / 2.0 - t, 0.0), (w / 2.0 + t, 0.0), (w / 2.0 + t, d - c), (w / 2.0 + t - c, d + t), (-w / 2.0 - t + c, d + t), (-w / 2.0 - t, d - c)])], l);
+    let inner = yz_extrude(vec![poly(&[(-w / 2.0, -1.0), (w / 2.0, -1.0), (w / 2.0, d - c), (w / 2.0 - c, d), (-w / 2.0 + c, d), (-w / 2.0, d - c)])], l + 2.0);
+    let flanges = vec![
+        cube(DVec3::new(-l / 2.0, w / 2.0, 0.0), DVec3::new(l / 2.0, w / 2.0 + t + 16.0, 3.0)),
+        cube(DVec3::new(-l / 2.0, -w / 2.0 - t - 16.0, 0.0), DVec3::new(l / 2.0, -w / 2.0, 3.0)),
+    ];
+    let mut body = union(vec![cut(outer, vec![inner]), union(flanges)]);
+    let mut holes = vec![];
+    let xs: Vec<f64> = if l > 200.0 { vec![-l / 2.0 + 20.0, 0.0, l / 2.0 - 20.0] } else { vec![-l / 2.0 + 20.0, l / 2.0 - 20.0] };
+    for x in xs {
+        for y in [w / 2.0 + t + 8.0, -w / 2.0 - t - 8.0] {
+            holes.push(cyl_z(x, y, 2.2, -1.0, 4.0, 20));
+        }
+    }
+    body = cut(body, holes);
+    body
+}
+
+// ------------------------------------------------------------------ mechanical
+
+fn gt2_pulley(teeth: usize, bore: f64, belt: f64) -> Mesh {
+    let n = teeth as f64;
+    let ro = n * 2.0 / (2.0 * PI) - 0.254;
+    let hub_r = (ro + 1.5).max(8.0);
+    let hub_h = 7.0;
+    let tz0 = hub_h + 1.0;
+    let tz1 = tz0 + belt + 0.5;
+    let fr = ro + 1.3;
+    let body = union(vec![
+        cyl_z(0.0, 0.0, hub_r, 0.0, hub_h, 64),
+        cyl_z(0.0, 0.0, fr, hub_h - 0.1, tz0, 96),
+        cyl_z(0.0, 0.0, ro, tz0 - 0.1, tz1 + 0.1, (teeth * 8) as u32),
+        rev(&[(0.0, tz1), (ro, tz1), (fr, tz1 + 1.3), (fr, tz1 + 2.0), (0.0, tz1 + 2.0)], 96),
+    ]);
+    let mut holes = vec![cyl_z(0.0, 0.0, bore / 2.0 + 0.1, -1.0, tz1 + 3.0, 40), cyl_x(0.0, hub_h / 2.0, 1.5, 0.0, hub_r + 1.0, 16)];
+    let c = ro - 0.195;
+    for k in 0..teeth {
+        let a = TAU * k as f64 / n;
+        holes.push(cyl_z(c * a.cos(), c * a.sin(), 0.555, tz0 + 0.0, tz1 + 0.05, 12));
+    }
+    cut(body, holes)
+}
+
+fn thumb_knob(bolt: usize, d: f64, h: f64) -> Mesh {
+    let (bd, af, nh) = [(3.0, 5.5, 2.4), (4.0, 7.0, 3.2), (5.0, 8.0, 4.0), (6.0, 10.0, 5.0), (8.0, 13.0, 6.5)][bolt.min(4)];
+    let r = (d / 2.0).max(af / 2.0 + 3.0);
+    let bumps = ((r * 1.2) as usize).clamp(8, 40) as f64;
+    let outline: Vec<DVec2> = (0..360).map(|i| {
+        let a = TAU * i as f64 / 360.0;
+        let k = ((1.0 + (bumps * a).cos()) / 2.0).powi(2);
+        DVec2::from_angle(a) * (r - 1.2 * (1.0 - k))
+    }).collect();
+    let body = prism2d(outline, 0.0, h.max(nh + 3.0));
+    let pocket = prism2d(hexagon(af + 0.3), -1.0, nh + 0.2);
+    let hole = cyl_z(0.0, 0.0, bd / 2.0 + 0.2, -1.0, h + 1.0, 24);
+    // soften the top edge
+    let top = rev_loop(&[(r - 1.0, h + 0.01), (r + 1.0, h + 0.01), (r + 1.0, h - 2.0)], 96);
+    cut(body, vec![pocket, hole, top])
+}
+
+fn slide_bolt(l: f64, g: f64) -> Mesh {
+    let (bw, bh) = (8.0, 4.0);
+    let half = bw / 2.0 + g;
+    let rails = vec![
+        cube(DVec3::new(-l / 2.0, -11.0, 0.0), DVec3::new(l / 2.0, -half, 3.0)),
+        cube(DVec3::new(-l / 2.0, half, 0.0), DVec3::new(l / 2.0, 11.0, 3.0)),
+    ];
+    let mut guides = vec![];
+    for c in [-l / 4.0, l / 4.0] {
+        let g1 = cube(DVec3::new(c - 4.0, -11.0, 0.0), DVec3::new(c + 4.0, 11.0, bh + g + 2.0));
+        guides.push(cut(g1, vec![cube(DVec3::new(c - 5.0, -half, -1.0), DVec3::new(c + 5.0, half, bh + g))]));
+    }
+    let mut base = union(rails.into_iter().chain(guides).collect());
+    let mut holes = vec![];
+    for x in [-l / 2.0 + 5.0, l / 2.0 - 5.0] {
+        for y in [-7.5, 7.5] {
+            holes.push(cyl_z(x, y, 1.7, -1.0, 4.0, 16));
+        }
+    }
+    base = cut(base, holes);
+    let bolt = union(vec![
+        cube(DVec3::new(-l / 2.0 + 2.0, -bw / 2.0, 0.0), DVec3::new(l / 2.0 + 10.0, bw / 2.0, bh)),
+        cyl_z(0.0, 0.0, 3.5, bh - 0.1, bh + 9.0, 24),
+    ]);
+    // the catch for the frame
+    let kx = l / 2.0 + 16.0;
+    let keeper = cut(
+        cube(DVec3::new(kx, -11.0, 0.0), DVec3::new(kx + 10.0, 11.0, bh + g + 2.0)),
+        vec![cube(DVec3::new(kx - 1.0, -half, -1.0), DVec3::new(kx + 11.0, half, bh + g)), cyl_z(kx + 5.0, -7.5, 1.7, -1.0, 9.0, 16), cyl_z(kx + 5.0, 7.5, 1.7, -1.0, 9.0, 16)],
+    );
+    union(vec![base, bolt, keeper])
+}
+
+// ------------------------------------------------------------------ fun
+
+fn d6(s: f64) -> Mesh {
+    let body = moved(rounded_box(DVec3::splat(s), s * 0.16, 4), DVec3::new(0.0, 0.0, -s / 2.0));
+    let pr = s * 0.085;
+    let g = s * 0.26;
+    let layout = |n: usize| -> Vec<(f64, f64)> {
+        let c = (0.0, 0.0);
+        let (tl, tr, bl, br, ml, mr) = ((-g, g), (g, g), (-g, -g), (g, -g), (-g, 0.0), (g, 0.0));
+        match n {
+            1 => vec![c],
+            2 => vec![tl, br],
+            3 => vec![tl, c, br],
+            4 => vec![tl, tr, bl, br],
+            5 => vec![tl, tr, c, bl, br],
+            _ => vec![tl, tr, ml, mr, bl, br],
+        }
+    };
+    // face normal, its "right" and "up", and the number on it (opposites add to 7)
+    let faces = [
+        (DVec3::Z, DVec3::X, DVec3::Y, 1),
+        (-DVec3::Z, DVec3::X, -DVec3::Y, 6),
+        (-DVec3::Y, DVec3::X, DVec3::Z, 2),
+        (DVec3::Y, -DVec3::X, DVec3::Z, 5),
+        (DVec3::X, DVec3::Y, DVec3::Z, 3),
+        (-DVec3::X, -DVec3::Y, DVec3::Z, 4),
+    ];
+    let mut pits = vec![];
+    for (n, u, v, k) in faces {
+        for (a, b) in layout(k) {
+            pits.push(sphere(n * (s / 2.0 + pr * 0.25) + u * a + v * b, pr, 20));
+        }
+    }
+    moved(cut(body, pits), DVec3::new(0.0, 0.0, s / 2.0))
+}
+
+fn d20(size: f64) -> Mesh {
+    let phi = (1.0 + 5f64.sqrt()) / 2.0;
+    let mut vs = vec![];
+    for a in [-1.0, 1.0] {
+        for b in [-phi, phi] {
+            vs.push(DVec3::new(0.0, a, b));
+            vs.push(DVec3::new(a, b, 0.0));
+            vs.push(DVec3::new(b, 0.0, a));
+        }
+    }
+    // faces: triples of vertices all 2 apart
+    let mut faces: Vec<[usize; 3]> = vec![];
+    for i in 0..12 {
+        for j in i + 1..12 {
+            for k in j + 1..12 {
+                let e = |a: usize, b: usize| (vs[a].distance(vs[b]) - 2.0).abs() < 1e-6;
+                if e(i, j) && e(j, k) && e(i, k) {
+                    let n = (vs[j] - vs[i]).cross(vs[k] - vs[i]);
+                    let c = vs[i] + vs[j] + vs[k];
+                    faces.push(if n.dot(c) > 0.0 { [i, j, k] } else { [i, k, j] });
+                }
+            }
+        }
+    }
+    // size = distance across opposite faces
+    let f0 = faces[0];
+    let inr = ((vs[f0[0]] + vs[f0[1]] + vs[f0[2]]) / 3.0).length();
+    let scale = size / 2.0 / inr;
+    let mut m = Mesh::new();
+    for v in &vs {
+        m.add_vert(*v * scale);
+    }
+    for f in &faces {
+        m.add_tri(f[0] as u32, f[1] as u32, f[2] as u32);
+    }
+    let m = solid(m);
+    let pv: Vec<DVec3> = vs.iter().map(|v| *v * scale).collect();
+    // numbers: opposite faces add to 21
+    let centre = |f: &[usize; 3]| (pv[f[0]] + pv[f[1]] + pv[f[2]]) / 3.0;
+    let mut num = vec![0usize; 20];
+    let mut next = 1;
+    for i in 0..20 {
+        if num[i] != 0 {
+            continue;
+        }
+        let ci = centre(&faces[i]);
+        let j = (0..20).find(|&j| centre(&faces[j]).distance(-ci) < 1e-6).unwrap_or(i);
+        num[i] = next;
+        num[j] = 21 - next;
+        next += 1;
+    }
+    let edge = pv[faces[0][0]].distance(pv[faces[0][1]]);
+    let th = edge * 0.3;
+    let mut cuts = vec![];
+    for (fi, f) in faces.iter().enumerate() {
+        let c = centre(f);
+        let n = c.normalize();
+        let up = (pv[f[0]] - c).normalize();
+        let right = up.cross(n);
+        let label = match num[fi] {
+            6 => "6.".to_string(),
+            9 => "9.".to_string(),
+            k => k.to_string(),
+        };
+        let outl = text_outlines(&label, th, edge * 0.5);
+        if outl.is_empty() {
+            continue;
+        }
+        let t = solid(extrude(&nest_contours(outl), -0.6, 1.0));
+        let rot = glam::DMat3::from_cols(right, up, n);
+        let q = DQuat::from_mat3(&rot);
+        cuts.push(xform(t, q, c));
+    }
+    let mut out = cut(m, cuts);
+    // stand it on a face
+    let down = centre(&faces[0]).normalize();
+    let q = DQuat::from_rotation_arc(down, -DVec3::Z);
+    for v in &mut out.verts {
+        *v = q * *v;
+    }
+    out
+}
+
+fn ornament(shape: usize, size: f64, col: u8, text: &str) -> Mesh {
+    let r = size / 2.0;
+    let t = 3.5;
+    let (outline, top_y): (Vec<DVec2>, f64) = match shape {
+        1 => {
+            let pts = (0..10).map(|i| {
+                let a = PI / 2.0 + PI * i as f64 / 5.0;
+                DVec2::from_angle(a) * if i % 2 == 0 { r } else { r * 0.45 }
+            }).collect();
+            (pts, r)
+        }
+        2 => {
+            let w = r * 0.95;
+            let pts = poly(&[
+                (0.0, r), (w * 0.45, r * 0.35), (w * 0.22, r * 0.35), (w * 0.7, -r * 0.25), (w * 0.3, -r * 0.25), (w, -r * 0.75),
+                (r * 0.15, -r * 0.75), (r * 0.15, -r), (-r * 0.15, -r), (-r * 0.15, -r * 0.75), (-w, -r * 0.75),
+                (-w * 0.3, -r * 0.25), (-w * 0.7, -r * 0.25), (-w * 0.22, r * 0.35), (-w * 0.45, r * 0.35),
+            ]);
+            (pts, r)
+        }
+        3 => (circle(r, 96), r),
+        _ => {
+            // bauble: a ball with a cap
+            let mut pts = arc(0.0, 0.0, r * 0.9, PI / 2.0 + 0.32, PI / 2.0 + TAU - 0.32, 90);
+            pts.extend(poly(&[(r * 0.28, r * 0.85), (r * 0.28, r * 1.0), (-r * 0.28, r * 1.0), (-r * 0.28, r * 0.85)]));
+            (pts, r)
+        }
+    };
+    let body = prism2d(outline, 0.0, t);
+    let loop_ring = prism2d(circle(4.5, 32).iter().map(|p| *p + DVec2::new(0.0, top_y + 2.5)).collect(), 0.0, t);
+    let body = cut(union(vec![body, loop_ring]), vec![cyl_z(0.0, top_y + 2.5, 2.2, -1.0, t + 1.0, 24)]);
+    let txt = text_solid(text, r * 0.28, r * if shape == 1 { 0.9 } else { 1.25 }, t - 0.2, t + 1.0);
+    let txt = if shape == 2 { moved(txt, DVec3::new(0.0, -r * 0.35, 0.0)) } else { txt };
+    if txt.tris.is_empty() { body } else { union(vec![body, coloured(txt, col)]) }
+}
+
+fn chess(piece: usize, king_h: f64) -> Mesh {
+    let k = king_h;
+    let rb = 0.2 * k;
+    let base = |r: f64| vec![(0.0, 0.0), (r, 0.0), (r, 0.035 * k), (r * 0.9, 0.05 * k), (r * 0.72, 0.075 * k), (r * 0.62, 0.1 * k)];
+    let ball = |z: f64, r: f64| sphere(DVec3::new(0.0, 0.0, z), r, 40);
+    match piece {
+        0 => {
+            let r = rb * 0.8;
+            let mut p = base(r);
+            p.extend([(r * 0.38, 0.28 * k), (r * 0.72, 0.30 * k), (r * 0.72, 0.32 * k), (r * 0.35, 0.34 * k), (0.0, 0.34 * k)]);
+            union(vec![rev(&p, 64), ball(0.42 * k, 0.1 * k)])
+        }
+        1 => {
+            let r = rb * 0.9;
+            let mut p = base(r);
+            p.extend([(r * 0.55, 0.40 * k), (r * 0.8, 0.45 * k), (r * 0.8, 0.58 * k), (0.0, 0.58 * k)]);
+            let body = rev(&p, 64);
+            let mut cuts = vec![cyl_z(0.0, 0.0, r * 0.5, 0.52 * k, 0.6 * k, 48)];
+            for i in 0..4 {
+                let a = PI / 4.0 + i as f64 * PI / 2.0;
+                let d = DVec3::new(a.cos(), a.sin(), 0.0);
+                let s = cube(DVec3::new(-r, -0.035 * k, 0.5 * k), DVec3::new(r, 0.035 * k, 0.6 * k));
+                cuts.push(xform(moved(s, DVec3::new(r * 0.6, 0.0, 0.0)), DQuat::from_rotation_arc(DVec3::X, d), DVec3::ZERO));
+            }
+            cut(body, cuts)
+        }
+        2 => {
+            let r = rb * 0.95;
+            let mut p = base(r);
+            p.extend([(r * 0.55, 0.16 * k), (0.0, 0.16 * k)]);
+            let head = xz_extrude(vec![poly(&[
+                (-0.13, 0.13), (0.13, 0.13), (0.12, 0.26), (0.06, 0.34), (0.15, 0.42), (0.18, 0.49), (0.16, 0.54),
+                (0.08, 0.55), (0.03, 0.62), (-0.02, 0.66), (-0.05, 0.6), (-0.1, 0.54), (-0.14, 0.42), (-0.15, 0.25),
+            ]).iter().map(|q| *q * k).collect()], 0.2 * k);
+            union(vec![rev(&p, 64), head])
+        }
+        3 => {
+            let r = rb * 0.9;
+            let mut p = base(r);
+            p.extend([(r * 0.33, 0.42 * k), (r * 0.65, 0.45 * k), (r * 0.65, 0.47 * k), (r * 0.3, 0.49 * k), (0.0, 0.49 * k)]);
+            let head = rev(&[(0.0, 0.47 * k), (0.07 * k, 0.5 * k), (0.085 * k, 0.56 * k), (0.06 * k, 0.63 * k), (0.0, 0.67 * k)], 48);
+            let slit = xform(cube(DVec3::new(-0.15 * k, -0.012 * k, -0.06 * k), DVec3::new(0.15 * k, 0.012 * k, 0.06 * k)), DQuat::from_rotation_y(0.6), DVec3::new(0.03 * k, 0.0, 0.6 * k));
+            union(vec![rev(&p, 64), cut(head, vec![slit]), ball(0.69 * k, 0.025 * k)])
+        }
+        4 => {
+            let r = rb;
+            let mut p = base(r);
+            p.extend([(r * 0.3, 0.6 * k), (r * 0.7, 0.64 * k), (r * 0.7, 0.66 * k), (r * 0.35, 0.68 * k), (r * 0.7, 0.8 * k), (0.0, 0.8 * k)]);
+            let mut parts = vec![rev(&p, 64), ball(0.84 * k, 0.045 * k)];
+            for i in 0..8 {
+                let a = TAU * i as f64 / 8.0;
+                parts.push(moved(ball(0.0, 0.025 * k), DVec3::new(r * 0.68 * a.cos(), r * 0.68 * a.sin(), 0.8 * k)));
+            }
+            union(parts)
+        }
+        _ => {
+            let r = rb;
+            let mut p = base(r);
+            p.extend([(r * 0.3, 0.66 * k), (r * 0.7, 0.7 * k), (r * 0.7, 0.72 * k), (r * 0.35, 0.74 * k), (r * 0.6, 0.86 * k), (0.0, 0.86 * k)]);
+            let cw = 0.035 * k;
+            union(vec![
+                rev(&p, 64),
+                cube(DVec3::new(-cw / 2.0, -cw / 2.0, 0.85 * k), DVec3::new(cw / 2.0, cw / 2.0, k)),
+                cube(DVec3::new(-0.06 * k, -cw / 2.0, 0.91 * k), DVec3::new(0.06 * k, cw / 2.0, 0.91 * k + cw)),
+            ])
+        }
+    }
+}
+
+fn checker(d: f64, king: bool) -> Mesh {
+    let r = d / 2.0;
+    let h = d * 0.22;
+    let ridges = ((d * 1.2) as usize).max(24) as f64;
+    let outline: Vec<DVec2> = (0..(ridges as usize * 6)).map(|i| {
+        let a = TAU * i as f64 / (ridges * 6.0);
+        DVec2::from_angle(a) * (r - 0.6 * ((ridges * a).cos() * 0.5 + 0.5))
+    }).collect();
+    let body = prism2d(outline, 0.0, h);
+    // shallow ring on top, and a matching foot underneath so they stack
+    let mut out = cut(body, vec![rev_loop(&[(r * 0.55, h - 0.6), (r * 0.65, h - 0.6), (r * 0.65, h + 1.0), (r * 0.55, h + 1.0)], 64)]);
+    if king {
+        let star: Vec<DVec2> = (0..10).map(|i| DVec2::from_angle(PI / 2.0 + PI * i as f64 / 5.0) * if i % 2 == 0 { r * 0.45 } else { r * 0.2 }).collect();
+        out = union(vec![out, prism2d(star, h - 0.1, h + 1.2)]);
+    }
+    out
+}
+
+fn gyroscope(d: f64, rings: usize) -> Mesh {
+    let r0 = d / 2.0;
+    let t = 3.2;
+    let g = crate::parts::pip_gap();
+    let n = rings.clamp(3, 6);
+    let inner_most = r0 - (n - 1) as f64 * (t + g) - t;
+    let hz = (inner_most * 0.6).min(r0 * 0.3).max(3.0);
+    let band = |ro: f64, ri: f64| -> Mesh {
+        let k = 12;
+        let mut p = vec![];
+        for i in 0..=k {
+            let z = -hz + 2.0 * hz * i as f64 / k as f64;
+            p.push(((ro * ro - z * z).sqrt(), z));
+        }
+        if ri <= 0.0 {
+            let mut q = vec![(0.0, -hz)];
+            q.extend(p);
+            q.push((0.0, hz));
+            return rev(&q, 96);
+        }
+        for i in (0..=k).rev() {
+            let z = -hz + 2.0 * hz * i as f64 / k as f64;
+            p.push(((ri * ri - z * z).sqrt(), z));
+        }
+        rev_loop(&p, 96)
+    };
+    let mut bodies: Vec<Mesh> = (0..n).map(|i| {
+        let ro = r0 - i as f64 * (t + g);
+        let ri = if i == n - 1 { 0.0 } else { ro - t };
+        band(ro, ri)
+    }).collect();
+    // cone pins from each ring into the next, on alternating axes
+    for i in 0..n - 1 {
+        let ri = r0 - i as f64 * (t + g) - t; // inner surface of ring i
+        let axis = if i % 2 == 0 { DVec3::X } else { DVec3::Y };
+        let (pr, depth) = (1.5, 1.6);
+        let mut pins = vec![];
+        let mut sockets = vec![];
+        for s in [-1.0, 1.0] {
+            let dir = -axis * s; // pointing inwards
+            let base = axis * s * (ri + 0.6);
+            pins.push(cone(base, dir, 0.6 + g + depth, pr, 0.35));
+            sockets.push(cone(axis * s * (ri - g + 0.6), dir, 0.6 + depth + g, pr + g, 0.35 + g));
+        }
+        bodies[i] = union(std::iter::once(bodies[i].clone()).chain(pins).collect());
+        bodies[i + 1] = cut(bodies[i + 1].clone(), sockets);
+    }
+    moved(union(bodies), DVec3::new(0.0, 0.0, hz))
+}
+
+// ------------------------------------------------------------------ signs
+
+fn name_plate(w: f64, h: f64, col: u8, holes: bool, text: &str) -> Mesh {
+    let t = 3.0;
+    let plate = rrect(w, h, t, 5.0);
+    let border = cut(rrect(w, h, t + 1.2, 5.0), vec![moved(rrect(w - 5.0, h - 5.0, t + 3.0, 3.5), DVec3::new(0.0, 0.0, -1.0))]);
+    let room = if holes { w - 34.0 } else { w - 14.0 };
+    let txt = text_solid(text, (h * 0.45).min(28.0), room, t - 0.2, t + 1.2);
+    let mut body = plate;
+    if holes {
+        body = cut(body, vec![countersink(-w / 2.0 + 9.0, 0.0, t, 2.0), countersink(w / 2.0 - 9.0, 0.0, t, 2.0)]);
+    }
+    let mut parts = vec![body, coloured(border, col)];
+    if !txt.tris.is_empty() {
+        parts.push(coloured(txt, col));
+    }
+    union(parts)
+}
+
+fn bin_label(w: f64, wall: f64, col: u8, text: &str) -> Mesh {
+    let (ft, lh) = (1.6, 12.0);
+    let parts = vec![
+        cube(DVec3::new(-w / 2.0, 0.0, 0.0), DVec3::new(w / 2.0, ft, lh)),
+        cube(DVec3::new(-w / 2.0, 0.0, lh), DVec3::new(w / 2.0, ft + wall + 1.6, lh + 1.6)),
+        cube(DVec3::new(-w / 2.0, ft + wall, lh * 0.5), DVec3::new(w / 2.0, ft + wall + 1.6, lh + 1.6)),
+    ];
+    let outl = text_outlines(text, 6.0, w - 4.0);
+    let body = union(parts);
+    if outl.is_empty() {
+        return body;
+    }
+    let shifted: Vec<Vec<DVec2>> = outl.into_iter().map(|c| c.into_iter().map(|p| p + DVec2::new(0.0, lh / 2.0)).collect()).collect();
+    let mut t = extrude(&nest_contours(shifted), -0.8, 0.2);
+    for v in &mut t.verts {
+        *v = DVec3::new(v.x, v.z, v.y);
+    }
+    let t = solid(t);
+    union(vec![body, coloured(t, col)])
+}
+
+/// Dots (1–6) for a Braille cell.
+fn braille_cell(c: char) -> Option<&'static [u8]> {
+    Some(match c {
+        'a' | '1' => &[1],
+        'b' | '2' => &[1, 2],
+        'c' | '3' => &[1, 4],
+        'd' | '4' => &[1, 4, 5],
+        'e' | '5' => &[1, 5],
+        'f' | '6' => &[1, 2, 4],
+        'g' | '7' => &[1, 2, 4, 5],
+        'h' | '8' => &[1, 2, 5],
+        'i' | '9' => &[2, 4],
+        'j' | '0' => &[2, 4, 5],
+        'k' => &[1, 3],
+        'l' => &[1, 2, 3],
+        'm' => &[1, 3, 4],
+        'n' => &[1, 3, 4, 5],
+        'o' => &[1, 3, 5],
+        'p' => &[1, 2, 3, 4],
+        'q' => &[1, 2, 3, 4, 5],
+        'r' => &[1, 2, 3, 5],
+        's' => &[2, 3, 4],
+        't' => &[2, 3, 4, 5],
+        'u' => &[1, 3, 6],
+        'v' => &[1, 2, 3, 6],
+        'w' => &[2, 4, 5, 6],
+        'x' => &[1, 3, 4, 6],
+        'y' => &[1, 3, 4, 5, 6],
+        'z' => &[1, 3, 5, 6],
+        '.' => &[2, 5, 6],
+        ',' => &[2],
+        '#' => &[3, 4, 5, 6],
+        ' ' => &[],
+        _ => return None,
+    })
+}
+
+/// Text as Braille cells, with the number sign before each run of digits.
+pub fn braille_cells(text: &str) -> Vec<&'static [u8]> {
+    let mut out = vec![];
+    let mut in_num = false;
+    for c in text.to_lowercase().chars() {
+        if c.is_ascii_digit() {
+            if !in_num {
+                out.push(braille_cell('#').unwrap());
+                in_num = true;
+            }
+        } else {
+            in_num = false;
+        }
+        if let Some(d) = braille_cell(c) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn braille(text: &str, col: u8) -> Mesh {
+    let cells = braille_cells(if text.trim().is_empty() { "braille" } else { text });
+    let (dot_d, dot_h, dx, cell) = (1.5, 0.6, 2.5, 6.2);
+    let w = cells.len() as f64 * cell + 8.0;
+    let h = 14.0;
+    let t = 1.6;
+    let plate = rrect(w, h, t, 2.5);
+    let rr = dot_d / 2.0;
+    // spherical cap profile: radius rr at the base, dot_h tall
+    let sr = (rr * rr + dot_h * dot_h) / (2.0 * dot_h);
+    let mut prof = vec![(0.0, 0.0)];
+    for k in 0..=8 {
+        let z = dot_h * k as f64 / 8.0;
+        let rz = (sr * sr - (z + sr - dot_h).powi(2)).max(0.0).sqrt();
+        prof.push((rz.min(rr), z));
+    }
+    prof.push((0.0, dot_h));
+    let dome = rev(&prof, 20);
+    let mut dots = vec![];
+    for (i, c) in cells.iter().enumerate() {
+        let x0 = -w / 2.0 + 4.0 + i as f64 * cell + (cell - dx) / 2.0;
+        for &d in c.iter() {
+            let col_i = if d <= 3 { 0.0 } else { 1.0 };
+            let row = ((d - 1) % 3) as f64;
+            dots.push(moved(dome.clone(), DVec3::new(x0 + col_i * dx, dx - row * dx, t - 0.05)));
+        }
+    }
+    if dots.is_empty() {
+        return plate;
+    }
+    union(vec![plate, coloured(union(dots), col)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_extra_is_closed() {
+        for e in EXTRAS {
+            let m = build(e.key, &[], e.text.unwrap_or("")).unwrap_or_else(|| panic!("{} built nothing", e.key));
+            let mut ed = std::collections::HashMap::new();
+            for t in &m.tris {
+                for i in 0..3 {
+                    *ed.entry((t[i], t[(i + 1) % 3])).or_insert(0) += 1;
+                }
+            }
+            let bad = ed.iter().filter(|(k, n)| !(**n == 1 && ed.get(&(k.1, k.0)) == Some(&1))).count();
+            let b = m.bounds();
+            eprintln!("EXTRA {}: tris {} bad {} size {:.1?} vol {:.0}", e.key, m.tris.len(), bad, b.size(), m.volume());
+            assert_eq!(bad, 0, "{} not closed", e.key);
+            assert!(m.volume() > 0.0, "{}", e.key);
+            assert!(b.size().x <= 330.0 && b.size().y <= 320.0, "{} too big", e.key);
+        }
+    }
+
+    #[test]
+    fn every_option_is_closed() {
+        for e in EXTRAS {
+            for (pi, prm) in e.params.iter().enumerate() {
+                if let Kind::Choice(opts) = prm.kind {
+                    for o in 0..opts.len() {
+                        let mut p: Vec<f64> = e.params.iter().map(|q| q.def).collect();
+                        p[pi] = o as f64;
+                        let m = build(e.key, &p, e.text.unwrap_or("")).unwrap();
+                        let mut ed = std::collections::HashMap::new();
+                        for t in &m.tris {
+                            for i in 0..3 {
+                                *ed.entry((t[i], t[(i + 1) % 3])).or_insert(0) += 1;
+                            }
+                        }
+                        let bad = ed.iter().filter(|(k, n)| !(**n == 1 && ed.get(&(k.1, k.0)) == Some(&1))).count();
+                        eprintln!("OPTION {} {}: tris {} bad {} size {:.1?}", e.key, opts[o], m.tris.len(), bad, m.bounds().size());
+                        assert_eq!(bad, 0, "{} {}", e.key, opts[o]);
+                        assert!(m.volume() > 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn braille_numbers() {
+        let c = braille_cells("a1");
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[1], &[3, 4, 5, 6]);
+        assert_eq!(c[2], &[1]);
+    }
+}

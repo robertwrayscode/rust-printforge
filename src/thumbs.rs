@@ -20,8 +20,8 @@ const TILE_COLORS: [[u8; 3]; 8] = [
 /// Render shape `idx` to an RGBA image of THUMB x THUMB (2x supersampled).
 pub fn render(idx: usize) -> Vec<u8> {
     let info = &LIBRARY[idx];
-    let mut size = DVec3::from(info.default_size);
     let mut shape = (info.shape)();
+    let mut size = if matches!(shape, crate::shapes::Shape::Extra { .. }) { shape.natural_size().unwrap_or(DVec3::from(info.default_size)) } else { DVec3::from(info.default_size) };
     if let crate::shapes::Shape::Text { font, spacing, .. } = &shape {
         // a single bold letter reads better than a word at icon size
         shape = crate::shapes::Shape::Text { text: "A".into(), font: *font, spacing: *spacing };
