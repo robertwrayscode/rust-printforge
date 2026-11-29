@@ -2,6 +2,16 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.21.0 — 2026-11-29
+- **Thick walls at the joins** (hollow skin, on by default): the skin is made thick enough
+  along every cut for the pins or magnets to sit inside the wall itself (e.g. 11 mm for 6 mm
+  pins, 12 mm either side of the cut). Steadier joins and more to glue, for a little more
+  plastic (about 8% of solid on the test duck instead of 6%). Untick it for the thin skin
+  with pads.
+- **Colour scans + Big print**: the new faces a cut or a hollow makes (the inside of the
+  skin, the cut faces, the pads) take the colour of the outside nearest them, so a colour
+  scan prints with no extra colour changes.
+
 ## 1.20.0 — 2026-11-29
 - **Big print: hollow skin** (new option beside the original solid pieces). Each piece is a
   skin of the thickness you choose (2–10 mm), open where it was cut — on the test duck it

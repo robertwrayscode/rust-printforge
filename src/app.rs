@@ -3651,7 +3651,15 @@ impl App {
         });
         if self.big.hollow {
             ui.add(egui::Slider::new(&mut self.big.skin, 2.0..=10.0).text("skin thickness (mm)").fixed_decimals(1));
-            ui.label(RichText::new("Pins and numbers sit in small solid pads inside the skin. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side.").small().weak());
+            let (jr, jd) = match self.big.joint {
+                0 => (self.big.pin_d / 2.0 + 0.15, self.big.pin_depth + 0.5),
+                1 => (self.big.mag_d / 2.0 + 0.1, self.big.mag_t + 0.3),
+                _ => (0.0, 0.0),
+            };
+            let (rt, rh) = crate::bigprint::rim_size(self.big.skin, jr, jd);
+            ui.checkbox(&mut self.big.rims, format!("Thick walls at the joins ({rt:.0} mm for {rh:.0} mm each side of a cut)"))
+                .on_hover_text("The skin is made thick enough along every cut for the pins or magnets to sit inside the wall itself. Steadier joins and more to glue; uses a little more plastic.");
+            ui.label(RichText::new(if self.big.rims { "Pins sit inside the thick wall at each join; numbers go on small tabs. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." } else { "Pins and numbers sit in small solid pads inside the skin. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." }).small().weak());
         }
         ui.add_space(6.0);
         ui.label(RichText::new("5  Joining the pieces").strong());
@@ -3802,7 +3810,7 @@ impl App {
             1 => crate::bigprint::Joint::Magnets { d: self.big.mag_d, thick: self.big.mag_t },
             _ => crate::bigprint::Joint::None,
         };
-        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels, shell: if self.big.hollow { Some(self.big.skin) } else { None } };
+        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels, shell: if self.big.hollow { Some(self.big.skin) } else { None }, rims: self.big.rims };
         let progress = Arc::new(std::sync::Mutex::new((0, 0, "Finding joints…".to_string())));
         let pr = progress.clone();
         let (tx, rx) = mpsc::channel();
@@ -7980,6 +7988,8 @@ struct BigPrint {
     /// hollow skin pieces instead of solid ones
     hollow: bool,
     skin: f64,
+    /// hollow: thicker wall along the cuts so joints sit in the wall
+    rims: bool,
     report: Option<crate::bigprint::CleanReport>,
     job: Option<BigJob>,
     /// object whose cut planes are drawn this frame
@@ -7988,7 +7998,7 @@ struct BigPrint {
 
 impl Default for BigPrint {
     fn default() -> Self {
-        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, report: None, job: None, preview: None }
+        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None }
     }
 }
 

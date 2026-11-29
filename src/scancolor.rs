@@ -464,6 +464,20 @@ pub fn reduce(b: &Baked, k: usize) -> Palette {
     Palette { colors, share, assign }
 }
 
+/// Give `dst`'s uncoloured triangles the colour of the nearest triangle of `src`.
+pub fn fill_unset_from(src: &Mesh, dst: &mut Mesh) {
+    if !dst.colors.iter().any(|c| *c == NO_COLOR) || src.colors.iter().all(|c| *c == NO_COLOR) {
+        return;
+    }
+    let mut tmp = dst.clone();
+    transfer_colors(src, &mut tmp);
+    for (t, c) in dst.colors.iter_mut().enumerate() {
+        if *c == NO_COLOR {
+            *c = tmp.colors[t];
+        }
+    }
+}
+
 /// Copy per-triangle colours from `src` onto `dst` by nearest surface (after the mesh was
 /// simplified, cut or patched).
 pub fn transfer_colors(src: &Mesh, dst: &mut Mesh) {

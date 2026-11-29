@@ -342,6 +342,52 @@ fn manifold_edges(m: &Mesh) -> bool {
     e.values().all(|c| *c == 2)
 }
 
+/// A skin `t` thick, but `rim_t` thick within `rim_half` of each cut plane (axis, position),
+/// so joints can sit inside the wall.
+pub fn shell_with_rims(m: &Mesh, t: f64, rim_t: f64, rim_half: f64, planes: &[(usize, f64)]) -> Result<Mesh, String> {
+    if planes.is_empty() || rim_t <= t {
+        return shell(m, t);
+    }
+    let bvh = Bvh::build(m);
+    let h = voxel_size(m, (t / 3.0).max(0.5), 2.5e7);
+    let f = distance_field(m, &bvh, h);
+    if f.max_depth() < t + h {
+        return Ok(m.clone());
+    }
+    let thin = inner_solid(&f, t, 150_000);
+    if thin.tris.is_empty() {
+        return Ok(m.clone());
+    }
+    let thick = inner_solid(&f, rim_t, 150_000);
+    let b = m.bounds();
+    let (lo, hi) = (b.min - DVec3::splat(10.0), b.max + DVec3::splat(10.0));
+    let slab = |grow: f64| -> Vec<Mesh> {
+        planes
+            .iter()
+            .map(|&(a, at)| {
+                let (mut l, mut u) = (lo, hi);
+                l[a] = at - rim_half - grow;
+                u[a] = at + rim_half + grow;
+                crate::parts::cube(l, u)
+            })
+            .collect()
+    };
+    let slabs = slab(0.0);
+    // the hollow is the deep inside, minus the part of the cut bands that isn't deep enough
+    // for the thick rim: thin − (band − thick). Only differences, which the CSG handles best.
+    let band = crate::csg::combine(&slabs, &[]).mesh;
+    let shallow = if thick.tris.is_empty() { band } else { crate::csg::combine(&[band], &[thick]).mesh };
+    let cavity = crate::csg::combine(&[thin], &[shallow]).mesh;
+    if cavity.tris.is_empty() {
+        return Ok(m.clone());
+    }
+    let r = crate::csg::combine(&[m.clone()], &[cavity]);
+    if r.mesh.tris.is_empty() {
+        return Err("Couldn't make the skin. Try Tidy up first, or a thicker skin.".into());
+    }
+    Ok(r.mesh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
