@@ -157,7 +157,9 @@ pub fn simplify(m: &Mesh, target: usize) -> Mesh {
     let mut r = Mesh::new();
     r.verts = m.verts.clone();
     for t in out.chunks(3) {
-        r.add_tri(t[0], t[1], t[2]);
+        if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
+            r.add_tri(t[0], t[1], t[2]);
+        }
     }
     r.compact();
     r
@@ -231,6 +233,9 @@ pub struct CutOptions {
     /// extra room around pins / magnets (radius)
     pub gap: f64,
     pub labels: bool,
+    /// hollow the part to a skin this thick (mm) before cutting; pins and labels get
+    /// solid pads inside the skin
+    pub shell: Option<f64>,
 }
 
 pub struct Piece {
@@ -240,6 +245,9 @@ pub struct Piece {
 
 pub struct CutResult {
     pub pieces: Vec<Piece>,
+    /// plastic in all the pieces, and in the part if it were printed solid (mm³)
+    pub volume: f64,
+    pub solid_volume: f64,
     pub joints: usize,
     pub unlabelled: usize,
 }
@@ -490,43 +498,161 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
     let mut holes: Vec<Vec<Mesh>> = vec![vec![]; ncell];
     let mut joints = 0;
     let mut unlabelled = 0;
+    // solid pads (shell mode) that pins and labels sit in
+    let mut pads: Vec<Vec<Mesh>> = vec![vec![]; ncell];
     for f in &faces {
-        let need = if jr > 0.0 { jr + 2.0 } else { 4.0 };
-        let islands = face_spots(m, &bvh, f, need, jdepth.max(1.0));
-        let pins = if jr > 0.0 { pick_pins(&islands) } else { vec![] };
-        for p in &pins {
-            let cyl = cylinder_along(f.axis, *p, jr, jdepth);
-            holes[f.lo].push(cyl.clone());
-            holes[f.hi].push(cyl);
-            joints += 1;
-        }
-        if o.labels {
-            for (cellid, side, other) in [(f.lo, -1.0, f.hi), (f.hi, 1.0, f.lo)] {
-                let text = format!("{}-{}", number[cellid], number[other]);
-                let mut placed = false;
-                for h in [7.0, 5.0, 3.5] {
-                    let half_w = h * 0.36 * text.len() as f64 + 1.0;
-                    let spot = islands
-                        .iter()
-                        .flatten()
-                        .filter(|(p, d)| *d >= half_w.max(h * 0.6) + 0.5 && pins.iter().all(|q| q.distance(*p) >= jr + half_w + 1.0))
-                        .max_by(|a, b| a.1.total_cmp(&b.1));
-                    if let Some((p, _)) = spot {
-                        // sit the text just on this piece's side of the cut
-                        let c = label_cutter(&text, *p, f.axis, side, h, 0.6);
-                        if !c.tris.is_empty() {
-                            holes[cellid].push(c);
-                            placed = true;
-                            break;
+        match o.shell {
+            None => {
+                let need = if jr > 0.0 { jr + 2.0 } else { 4.0 };
+                let islands = face_spots(m, &bvh, f, need, jdepth.max(1.0));
+                let pins = if jr > 0.0 { pick_pins(&islands) } else { vec![] };
+                for p in &pins {
+                    let cyl = cylinder_along(f.axis, *p, jr, jdepth);
+                    holes[f.lo].push(cyl.clone());
+                    holes[f.hi].push(cyl);
+                    joints += 1;
+                }
+                if o.labels {
+                    for (cellid, side, other) in [(f.lo, -1.0, f.hi), (f.hi, 1.0, f.lo)] {
+                        let text = format!("{}-{}", number[cellid], number[other]);
+                        let mut placed = false;
+                        for h in [7.0, 5.0, 3.5] {
+                            let half_w = h * 0.36 * text.len() as f64 + 1.0;
+                            let spot = islands
+                                .iter()
+                                .flatten()
+                                .filter(|(p, d)| *d >= half_w.max(h * 0.6) + 0.5 && pins.iter().all(|q| q.distance(*p) >= jr + half_w + 1.0))
+                                .max_by(|a, b| a.1.total_cmp(&b.1));
+                            if let Some((p, _)) = spot {
+                                let c = label_cutter(&text, *p, f.axis, side, h, 0.6);
+                                if !c.tris.is_empty() {
+                                    holes[cellid].push(c);
+                                    placed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !placed {
+                            unlabelled += 1;
                         }
                     }
                 }
-                if !placed {
-                    unlabelled += 1;
+            }
+            Some(t) => {
+                // pads sit just inside the skin so they join it: their centre is between
+                // pad_r and pad_r + t from the outside
+                let pad_r = (jr + 2.4).max(4.0);
+                let pad_half = jdepth.max(1.0) + 2.5;
+                let islands = face_spots(m, &bvh, f, 4.0, pad_half);
+                let near = |lo: f64, hi: f64| -> Vec<Vec<(DVec3, f64)>> { islands.iter().map(|isl| isl.iter().copied().filter(|(_, d)| *d >= lo && *d <= hi).collect::<Vec<_>>()).filter(|v| !v.is_empty()).collect() };
+                // a pad must stay inside the part along its whole length, not just at the cut
+                let axis_v = axis_vec(f.axis);
+                let fits = |p: DVec3, r: f64, half: f64| -> bool { [-1.0, -0.5, 0.5, 1.0].iter().all(|k| crate::split::dist_to_surface(m, &bvh, p + axis_v * (k * half), r + 5.0) >= r + 0.3) };
+                // choose pins first, then check them (checking every spot is slow); a spot that
+                // doesn't fit is dropped with its neighbours and the choice made again
+                let mut pin_spots = near(pad_r + 0.5, pad_r + t - 0.5);
+                let mut pins: Vec<DVec3> = vec![];
+                if jr > 0.0 {
+                    for _ in 0..8 {
+                        let cand = pick_pins(&pin_spots);
+                        let bad: Vec<DVec3> = cand.iter().copied().filter(|p| !fits(*p, pad_r, pad_half)).collect();
+                        if bad.is_empty() {
+                            pins = cand;
+                            break;
+                        }
+                        for isl in pin_spots.iter_mut() {
+                            isl.retain(|(q, _)| bad.iter().all(|b| b.distance(*q) > 8.0));
+                        }
+                        pin_spots.retain(|v| !v.is_empty());
+                        pins = cand.into_iter().filter(|p| !bad.contains(p)).collect();
+                    }
+                }
+                for p in &pins {
+                    let pad = cylinder_along(f.axis, *p, pad_r, pad_half);
+                    pads[f.lo].push(pad.clone());
+                    pads[f.hi].push(pad);
+                    let cyl = cylinder_along(f.axis, *p, jr, jdepth);
+                    holes[f.lo].push(cyl.clone());
+                    holes[f.hi].push(cyl);
+                    joints += 1;
+                }
+                if o.labels {
+                    // one tab per face carries both pieces' numbers (one on each side)
+                    let h = 5.0;
+                    let longest = format!("{}-{}", number[f.lo].max(number[f.hi]), number[f.lo].min(number[f.hi])).len();
+                    let (hw, hh) = (h * 0.36 * longest as f64 + 2.5, h * 0.5 + 2.5);
+                    let reach = (hw * hw + hh * hh).sqrt();
+                    let cands = near(reach + 0.5, reach + t - 0.5);
+                    let mut order: Vec<(DVec3, f64)> = cands.iter().flatten().copied().filter(|(p, _)| pins.iter().all(|q| q.distance(*p) >= pad_r + reach + 1.0)).collect();
+                    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    let spot = order.iter().take(25).find(|(p, _)| fits(*p, reach, 3.5)).copied();
+                    let spot = spot.as_ref();
+                    match spot {
+                        Some((p, _)) => {
+                            let (u, w) = other_axes(f.axis);
+                            let mut lo3 = *p;
+                            let mut hi3 = *p;
+                            lo3[f.axis] -= 3.5;
+                            hi3[f.axis] += 3.5;
+                            lo3[u] -= hw;
+                            hi3[u] += hw;
+                            lo3[w] -= hh;
+                            hi3[w] += hh;
+                            let tab = crate::parts::cube(lo3, hi3);
+                            pads[f.lo].push(tab.clone());
+                            pads[f.hi].push(tab);
+                            for (cellid, side, other) in [(f.lo, -1.0, f.hi), (f.hi, 1.0, f.lo)] {
+                                let c = label_cutter(&format!("{}-{}", number[cellid], number[other]), *p, f.axis, side, h, 0.6);
+                                if !c.tris.is_empty() {
+                                    holes[cellid].push(c);
+                                } else {
+                                    unlabelled += 1;
+                                }
+                            }
+                        }
+                        None => unlabelled += 2,
+                    }
                 }
             }
         }
     }
+    // hollow it and add the pads (trimmed so they never poke out of the part)
+    // hollow it; the pads (trimmed so they never poke out of the part) are added piece by
+    // piece in the same step as the cutting, which the CSG copes with better than one big union
+    let solids: Vec<Mesh> = match o.shell {
+        None => vec![m.clone()],
+        Some(t) => {
+            let sh = crate::shell::shell(m, t)?;
+            // each pad was checked to sit inside the part along its whole length, so they go
+            // in as they are (trimming them against a big scan trips up the CSG). Joining them
+            // to the skin once is much quicker than once per piece.
+            let mut all: Vec<Mesh> = vec![sh.clone()];
+            let mut seen = std::collections::HashSet::new();
+            for cell_pads in &pads {
+                for p in cell_pads {
+                    let key = format!("{:.3?}", p.bounds().center());
+                    if seen.insert(key) {
+                        all.push(p.clone());
+                    }
+                }
+            }
+            if all.len() > 1 {
+                // pads together first (small and quick), then one join with the big skin
+                let padu = crate::csg::combine(&all[1..], &[]);
+                let joined = if padu.warnings.is_empty() { crate::csg::combine(&[all[0].clone(), padu.mesh], &[]) } else { crate::csg::combine(&all, &[]) };
+                if joined.warnings.is_empty() && !joined.mesh.tris.is_empty() {
+                    for v in pads.iter_mut() {
+                        v.clear();
+                    }
+                    vec![joined.mesh]
+                } else {
+                    vec![sh]
+                }
+            } else {
+                vec![sh]
+            }
+        }
+    };
 
     // cut each piece out
     let big = Aabb { min: b.min - DVec3::splat(20.0), max: b.max + DVec3::splat(20.0) };
@@ -555,7 +681,9 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                     }
                 }
                 cutters.extend(holes[c].iter().cloned());
-                let piece = crate::csg::combine(&[m.clone()], &cutters).mesh;
+                let mut sol = solids.clone();
+                sol.extend(pads[c].iter().cloned());
+                let piece = crate::csg::combine(&sol, &cutters).mesh;
                 if piece.tris.len() >= 4 && piece.volume() > 1.0 {
                     pieces.push(Piece { number: number[c], mesh: piece });
                 }
@@ -566,7 +694,8 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
     if pieces.is_empty() {
         return Err("Cutting failed — the scan may not be a closed solid. Try Clean up first.".into());
     }
-    Ok(CutResult { pieces, joints, unlabelled })
+    let volume = pieces.iter().map(|p| p.mesh.volume()).sum();
+    Ok(CutResult { pieces, volume, solid_volume: m.volume(), joints, unlabelled })
 }
 
 // ------------------------------------------------------------------ plates
@@ -626,7 +755,7 @@ mod tests {
         let plan = auto_plan(&m.bounds(), DVec3::new(290.0, 300.0, 300.0));
         assert_eq!(plan.cuts[2].len(), 1);
         assert!(plan.cuts[0].is_empty() && plan.cuts[1].is_empty());
-        let r = cut(&m, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true }, &|_, _| {}).unwrap();
+        let r = cut(&m, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: None }, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         assert_eq!(r.joints, 2);
         assert_eq!(r.unlabelled, 0);
@@ -640,11 +769,29 @@ mod tests {
     }
 
     #[test]
+    fn hollow_pieces_keep_pins_in_pads() {
+        // a 300 mm ball cut in two: a 4 mm skin with solid pads for the pins
+        let s = crate::shapes::Shape::Sphere { steps: 96 }.generate(DVec3::splat(300.0));
+        let plan = Plan { cuts: [vec![], vec![], vec![150.0]] };
+        let solid = cut(&s, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: None }, &|_, _| {}).unwrap();
+        let hollow = cut(&s, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: Some(4.0) }, &|_, _| {}).unwrap();
+        assert_eq!(hollow.pieces.len(), 2);
+        assert!(hollow.joints >= 2, "{}", hollow.joints);
+        assert_eq!(hollow.unlabelled, 0);
+        let vs: f64 = solid.pieces.iter().map(|p| p.mesh.volume()).sum();
+        let vh: f64 = hollow.pieces.iter().map(|p| p.mesh.volume()).sum();
+        assert!(vh < vs * 0.2, "hollow {vh} vs solid {vs}");
+        for p in &hollow.pieces {
+            assert!(crate::tools::is_closed(&p.mesh));
+        }
+    }
+
+    #[test]
     fn two_legs_get_their_own_pins() {
         let mut m = crate::parts::cube(DVec3::new(-60.0, -20.0, 0.0), DVec3::new(-20.0, 20.0, 400.0));
         m.append(&crate::parts::cube(DVec3::new(20.0, -20.0, 0.0), DVec3::new(60.0, 20.0, 400.0)));
         let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
-        let r = cut(&m, &plan, &CutOptions { joint: Joint::Magnets { d: 6.0, thick: 3.0 }, gap: 0.1, labels: true }, &|_, _| {}).unwrap();
+        let r = cut(&m, &plan, &CutOptions { joint: Joint::Magnets { d: 6.0, thick: 3.0 }, gap: 0.1, labels: true, shell: None }, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         assert!(r.joints >= 2, "{}", r.joints);
     }

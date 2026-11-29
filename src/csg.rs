@@ -8,6 +8,28 @@ use glam::DVec3;
 const HOLE_TAG: f64 = 1000.0;
 
 fn to_manifold(m: &Mesh, tag_override: Option<f64>) -> Result<Manifold<f64>, String> {
+    match to_manifold_raw(m, tag_override) {
+        Ok(x) => Ok(x),
+        Err(e) => {
+            // results of earlier booleans can carry duplicate points and zero-area slivers;
+            // tidy those up and try again
+            let mut c = m.clone();
+            c.weld(1e-7);
+            let keep: Vec<usize> = (0..c.tris.len())
+                .filter(|&t| {
+                    let tr = c.tris[t];
+                    tr[0] != tr[1] && tr[1] != tr[2] && tr[0] != tr[2]
+                })
+                .collect();
+            c.tris = keep.iter().map(|&t| c.tris[t]).collect();
+            c.colors = keep.iter().map(|&t| c.colors[t]).collect();
+            c.compact();
+            to_manifold_raw(&c, tag_override).map_err(|e2| format!("{e}; after tidying: {e2}"))
+        }
+    }
+}
+
+fn to_manifold_raw(m: &Mesh, tag_override: Option<f64>) -> Result<Manifold<f64>, String> {
     let pos: Vec<f64> = m.verts.iter().flat_map(|v| [v.x, v.y, v.z]).collect();
     let idx: Vec<usize> = m.tris.iter().flat_map(|t| t.iter().map(|&i| i as usize)).collect();
     let vals: Vec<f64> = m

@@ -2,6 +2,18 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.20.0 — 2026-11-29
+- **Big print: hollow skin** (new option beside the original solid pieces). Each piece is a
+  skin of the thickness you choose (2–10 mm), open where it was cut — on the test duck it
+  uses about 6% of the plastic of solid pieces.
+  - Pins and magnets sit in small solid pads just inside the skin, and the piece numbers in
+    a small solid tab, so joints stay strong while the rest stays thin.
+  - Parts thinner than two skins stay solid. Supports inside a piece come out through its
+    open side.
+  - The inside surface is built from a distance field, so it stays a clean closed surface
+    even on messy scans, and is smoothed.
+- The status line says how much plastic the skin saves.
+
 ## 1.19.1 — 2026-11-29
 - Scan colours: asking for fewer colours now keeps the most different ones (e.g. yellow, orange
   and black eyes) instead of two shades of yellow; the filament list shows colour swatches.

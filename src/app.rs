@@ -3644,7 +3644,17 @@ impl App {
         }
         ui.label(RichText::new("The orange planes in the view show the cuts. Move them away from faces and fine details.").small().weak());
         ui.add_space(6.0);
-        ui.label(RichText::new("4  Joining the pieces").strong());
+        ui.label(RichText::new("4  Solid or hollow").strong());
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.big.hollow, false, "Solid pieces").on_hover_text("The pieces are solid; the slicer's infill keeps them light");
+            ui.radio_value(&mut self.big.hollow, true, "Hollow skin").on_hover_text("Each piece is just a skin, open where it was cut. Uses much less filament.");
+        });
+        if self.big.hollow {
+            ui.add(egui::Slider::new(&mut self.big.skin, 2.0..=10.0).text("skin thickness (mm)").fixed_decimals(1));
+            ui.label(RichText::new("Pins and numbers sit in small solid pads inside the skin. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side.").small().weak());
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("5  Joining the pieces").strong());
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.big.joint, 0, "Pins");
             ui.radio_value(&mut self.big.joint, 1, "Magnets");
@@ -3792,7 +3802,7 @@ impl App {
             1 => crate::bigprint::Joint::Magnets { d: self.big.mag_d, thick: self.big.mag_t },
             _ => crate::bigprint::Joint::None,
         };
-        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels };
+        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels, shell: if self.big.hollow { Some(self.big.skin) } else { None } };
         let progress = Arc::new(std::sync::Mutex::new((0, 0, "Finding joints…".to_string())));
         let pr = progress.clone();
         let (tx, rx) = mpsc::channel();
@@ -3883,8 +3893,9 @@ impl App {
                     crate::bigprint::Joint::Magnets { d, thick } => format!(", needs {} magnets ({d:.0} × {thick:.0} mm)", r.joints * 2),
                     crate::bigprint::Joint::None => String::new(),
                 };
+                let saved = if r.volume < r.solid_volume * 0.8 { format!(" The skin uses about {:.0}% of the plastic of solid pieces.", 100.0 * r.volume / r.solid_volume.max(1.0)) } else { String::new() };
                 let unl = if r.unlabelled > 0 { format!(" {} joining face(s) were too small for a number.", r.unlabelled) } else { String::new() };
-                self.status = format!("Cut into {npieces} pieces on {} plate{}{jt}.{unl}", plates_needed, if plates_needed == 1 { "" } else { "s" });
+                self.status = format!("Cut into {npieces} pieces on {} plate{}{jt}.{saved}{unl}", plates_needed, if plates_needed == 1 { "" } else { "s" });
             }
         }
     }
@@ -7966,6 +7977,9 @@ struct BigPrint {
     mag_d: f64,
     mag_t: f64,
     labels: bool,
+    /// hollow skin pieces instead of solid ones
+    hollow: bool,
+    skin: f64,
     report: Option<crate::bigprint::CleanReport>,
     job: Option<BigJob>,
     /// object whose cut planes are drawn this frame
@@ -7974,7 +7988,7 @@ struct BigPrint {
 
 impl Default for BigPrint {
     fn default() -> Self {
-        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, report: None, job: None, preview: None }
+        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, report: None, job: None, preview: None }
     }
 }
 
