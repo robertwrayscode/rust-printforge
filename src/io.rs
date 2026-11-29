@@ -663,6 +663,162 @@ pub fn read_ply_full(data: &[u8], dir: Option<&Path>) -> Res<(Mesh, crate::scanc
     Ok((m, src))
 }
 
+/// glTF / GLB models (as museums and Sketchfab share scans), with their colour: base-colour
+/// texture, vertex colours or flat material colours. glTF is in metres with Y up; RoboForge
+/// works in millimetres with Z up.
+pub fn read_gltf(path: &Path) -> Res<ImportResult> {
+    let (doc, buffers, images) = gltf::import(path).map_err(|e| {
+        let t = e.to_string();
+        if t.to_lowercase().contains("draco") {
+            "This glTF is Draco-compressed, which RoboForge can't read yet. Download the OBJ version instead (or an uncompressed GLB).".to_string()
+        } else {
+            format!("Couldn't read the glTF file: {t}")
+        }
+    })?;
+    if doc.extensions_required().any(|x| x.contains("draco")) {
+        return Err("This glTF is Draco-compressed, which RoboForge can't read yet. Download the OBJ version instead (or an uncompressed GLB).".into());
+    }
+    let to_rgb = |img: &gltf::image::Data| -> Option<image::RgbImage> {
+        use gltf::image::Format as F;
+        let (w, h) = (img.width, img.height);
+        let px = &img.pixels;
+        let step = match img.format {
+            F::R8G8B8 => 3,
+            F::R8G8B8A8 => 4,
+            F::R8 => 1,
+            F::R8G8 => 2,
+            _ => return None,
+        };
+        Some(image::RgbImage::from_fn(w, h, |x, y| {
+            let i = ((y * w + x) as usize) * step;
+            if step >= 3 {
+                image::Rgb([px[i], px[i + 1], px[i + 2]])
+            } else {
+                image::Rgb([px[i], px[i], px[i]])
+            }
+        }))
+    };
+    let mut img_map: Vec<Option<usize>> = vec![None; images.len()];
+    let mut scan = crate::scancolor::Source::default();
+    for (i, d) in images.iter().enumerate() {
+        if let Some(im) = to_rgb(d) {
+            scan.images.push(im);
+            img_map[i] = Some(scan.images.len() - 1);
+        }
+    }
+    let mut m = Mesh::new();
+    let mut vrgb: Vec<[f32; 3]> = vec![];
+    let mut has_vrgb = false;
+    // nodes with their world transforms
+    let mut stack: Vec<(gltf::Node, glam::DMat4)> = vec![];
+    let scene = doc.default_scene().or_else(|| doc.scenes().next());
+    match &scene {
+        Some(sc) => {
+            for n in sc.nodes() {
+                stack.push((n, glam::DMat4::IDENTITY));
+            }
+        }
+        None => {
+            for n in doc.nodes() {
+                stack.push((n, glam::DMat4::IDENTITY));
+            }
+        }
+    }
+    // Y up, metres -> Z up, millimetres
+    let to_rf = glam::DMat4::from_cols_array(&[1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1000.0, 0.0, 0.0, -1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    while let Some((node, parent)) = stack.pop() {
+        let local = glam::DMat4::from_cols_array_2d(&node.transform().matrix().map(|c| c.map(|v| v as f64)));
+        let world = parent * local;
+        for child in node.children() {
+            stack.push((child, world));
+        }
+        let Some(mesh) = node.mesh() else { continue };
+        let xf = to_rf * world;
+        for prim in mesh.primitives() {
+            if prim.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let reader = prim.reader(|b| Some(&buffers[b.index()]));
+            let Some(pos) = reader.read_positions() else { continue };
+            let base = m.verts.len() as u32;
+            let pos: Vec<[f32; 3]> = pos.collect();
+            let mat = prim.material();
+            let pbr = mat.pbr_metallic_roughness();
+            let factor = pbr.base_color_factor();
+            let tex = pbr.base_color_texture();
+            let uvs: Option<Vec<[f32; 2]>> = tex.as_ref().and_then(|t| reader.read_tex_coords(t.tex_coord()).map(|r| r.into_f32().collect()));
+            let img = tex.as_ref().and_then(|t| img_map.get(t.texture().source().index()).copied().flatten());
+            let cols: Option<Vec<[f32; 3]>> = reader.read_colors(0).map(|c| c.into_rgb_f32().collect());
+            for (k, p) in pos.iter().enumerate() {
+                let v = xf.transform_point3(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
+                m.add_vert(v);
+                match &cols {
+                    Some(c) => {
+                        has_vrgb = true;
+                        // vertex colours are stored linear; turn them back into sRGB
+                        let s = |x: f32| if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+                        let c = c[k];
+                        vrgb.push([s(c[0] * factor[0]), s(c[1] * factor[1]), s(c[2] * factor[2])]);
+                    }
+                    None => vrgb.push([factor[0], factor[1], factor[2]]),
+                }
+            }
+            let idx: Vec<u32> = match reader.read_indices() {
+                Some(i) => i.into_u32().collect(),
+                None => (0..pos.len() as u32).collect(),
+            };
+            let flat = if img.is_none() && cols.is_none() {
+                let s = |x: f32| if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+                Some([s(factor[0]), s(factor[1]), s(factor[2])])
+            } else {
+                None
+            };
+            // flip the winding if the transform mirrors
+            let mirrored = xf.determinant() < 0.0;
+            for t in idx.chunks(3) {
+                if t.len() < 3 {
+                    continue;
+                }
+                let (a, b, c) = (base + t[0], base + t[1], base + t[2]);
+                if mirrored {
+                    m.add_tri(a, c, b);
+                } else {
+                    m.add_tri(a, b, c);
+                }
+                let uv = match (&uvs, img) {
+                    (Some(u), Some(im)) => {
+                        // glTF puts v = 0 at the top of the image
+                        let g = |i: u32| glam::DVec2::new(u[i as usize][0] as f64, 1.0 - u[i as usize][1] as f64);
+                        Some((im, if mirrored { [g(t[0]), g(t[2]), g(t[1])] } else { [g(t[0]), g(t[1]), g(t[2])] }))
+                    }
+                    _ => None,
+                };
+                scan.tri_uv.push(uv);
+                scan.tri_rgb.push(flat);
+            }
+        }
+    }
+    if m.tris.is_empty() {
+        return Err("The glTF file has no triangle meshes.".into());
+    }
+    if has_vrgb {
+        scan.vert_rgb = Some(vrgb);
+    }
+    let coloured = scan.tri_uv.iter().any(|u| u.is_some()) || has_vrgb || {
+        // several different flat colours count as colour too
+        let mut seen: Vec<[u8; 3]> = vec![];
+        for c in scan.tri_rgb.iter().flatten() {
+            let u = crate::scancolor::to_u8(*c);
+            if !seen.contains(&u) {
+                seen.push(u);
+            }
+        }
+        seen.len() > 1
+    };
+    let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(ImportResult { objects: vec![Imported { name, mesh: m, scan: if coloured { Some(scan) } else { None } }], colors: vec![] })
+}
+
 pub fn read_stl(data: &[u8]) -> Res<Mesh> {
     let mut m = Mesh::new();
     let is_ascii = data.starts_with(b"solid") && {
@@ -1141,7 +1297,8 @@ pub fn import_file(path: &Path) -> Res<ImportResult> {
             Ok(ImportResult { objects: vec![Imported { name, mesh, scan: if scan.is_empty() { None } else { Some(scan) } }], colors: vec![] })
         }
         "3mf" => read_3mf(std::fs::File::open(path).map_err(err)?),
-        _ => Err(format!("Unsupported file type: .{ext} (use STL, OBJ, PLY or 3MF)")),
+        "glb" | "gltf" => read_gltf(path),
+        _ => Err(format!("Unsupported file type: .{ext} (use STL, OBJ, PLY, GLB/glTF or 3MF)")),
     }
 }
 
@@ -1305,5 +1462,23 @@ mod obj_texture_tests {
         assert!(m.tris.len() > 2);
         assert_eq!(sc.palette.colors.len(), 2, "{:?}", sc.palette.colors);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod gltf_tests {
+    #[test]
+    fn glb_with_texture_imports_in_mm_with_colour() {
+        let p = std::env::temp_dir().join(format!("rf_glb_{}.glb", std::process::id()));
+        std::fs::write(&p, include_bytes!("../tests/testcube.glb")).unwrap();
+        let r = super::import_file(&p).unwrap();
+        let ob = &r.objects[0];
+        let b = ob.mesh.bounds();
+        assert!((b.size().x - 100.0).abs() < 0.01 && (b.size().z - 100.0).abs() < 0.01, "{:?}", b);
+        let src = ob.scan.as_ref().expect("texture colour");
+        let mut fil = crate::scene::Document::default().filaments;
+        let (_, sc) = crate::scancolor::import(&ob.mesh, src, 4, &mut fil);
+        assert_eq!(sc.palette.colors.len(), 2, "{:?}", sc.palette.colors);
+        let _ = std::fs::remove_file(&p);
     }
 }

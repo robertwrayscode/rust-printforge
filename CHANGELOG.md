@@ -2,6 +2,13 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.22.0 — 2026-11-29
+- **GLB / glTF import**, as museums (Smithsonian 3D, Sketchfab) share scans: geometry from
+  every mesh in the scene, converted from metres/Y-up to millimetres/Z-up, with its colour
+  (base-colour texture, vertex colours or material colours) going straight into Scan colours.
+  Draco-compressed files get a clear message to use the OBJ download instead.
+- Web-link import also accepts PLY and GLB files.
+
 ## 1.21.0 — 2026-11-29
 - **Thick walls at the joins** (hollow skin, on by default): the skin is made thick enough
   along every cut for the pins or magnets to sit inside the wall itself (e.g. 11 mm for 6 mm

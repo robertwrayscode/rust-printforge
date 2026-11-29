@@ -7,7 +7,7 @@ use std::time::Duration;
 /// Downloaded model files: (file name, bytes).
 pub type Files = Vec<(String, Vec<u8>)>;
 
-const MODEL_EXTS: [&str; 3] = ["stl", "3mf", "obj"];
+const MODEL_EXTS: [&str; 5] = ["stl", "3mf", "obj", "ply", "glb"];
 
 /// Where to actually download from, for pages we know.
 pub fn download_url(url: &str) -> Result<String, String> {
@@ -37,6 +37,12 @@ fn kind_of(name: &str, bytes: &[u8]) -> Option<&'static str> {
         if lower.ends_with(&format!(".{e}")) {
             return Some(e);
         }
+    }
+    if bytes.starts_with(b"glTF") {
+        return Some("glb");
+    }
+    if bytes.starts_with(b"ply") {
+        return Some("ply");
     }
     if bytes.starts_with(b"PK") {
         return Some("zip");

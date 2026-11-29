@@ -2023,7 +2023,7 @@ impl App {
     }
 
     fn import(&mut self) {
-        let Some(paths) = rfd::FileDialog::new().add_filter("3D models, scans, pictures, SVG", &["stl", "obj", "ply", "3mf", "png", "jpg", "jpeg", "svg"]).pick_files() else { return };
+        let Some(paths) = rfd::FileDialog::new().add_filter("3D models, scans, pictures, SVG", &["stl", "obj", "ply", "glb", "gltf", "3mf", "png", "jpg", "jpeg", "svg"]).pick_files() else { return };
         for p in paths {
             self.import_path(&p);
         }
@@ -4550,7 +4550,7 @@ impl App {
                     self.link_msg.clear();
                     ui.close();
                 }
-                if ui.button("Import STL / OBJ / PLY / 3MF…").clicked() {
+                if ui.button("Import STL / OBJ / PLY / GLB / 3MF…").clicked() {
                     self.import();
                     ui.close();
                 }
@@ -5264,7 +5264,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.shapes_library(ui);
             ui.add_space(4.0);
-            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Import STL / OBJ / PLY / 3MF…")).clicked() {
+            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Import STL / OBJ / PLY / GLB / 3MF…")).clicked() {
                 self.import();
             }
             ui.horizontal(|ui| {
