@@ -503,6 +503,129 @@ pub struct ImportResult {
     pub colors: Vec<[u8; 3]>,
 }
 
+/// PLY meshes (ASCII or binary), as 3D scanners like Revopoint's export them.
+/// Only positions and faces are read; polygons are split into triangles.
+pub fn read_ply(data: &[u8]) -> Res<Mesh> {
+    // header
+    let end = data.windows(10).position(|w| w == b"end_header").ok_or("Not a PLY file (no header)")?;
+    let mut body = end + 10;
+    while body < data.len() && data[body] != b'\n' {
+        body += 1;
+    }
+    body += 1;
+    let header = String::from_utf8_lossy(&data[..end]).to_string();
+    #[derive(Clone)]
+    struct Prop {
+        name: String,
+        ty: String,
+        list: Option<(String, String)>,
+    }
+    struct Elem {
+        name: String,
+        count: usize,
+        props: Vec<Prop>,
+    }
+    let mut format = String::new();
+    let mut elems: Vec<Elem> = vec![];
+    for line in header.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        match w.first().copied() {
+            Some("format") => format = w.get(1).unwrap_or(&"").to_string(),
+            Some("element") if w.len() >= 3 => elems.push(Elem { name: w[1].to_string(), count: w[2].parse().map_err(|_| "Bad PLY element count")?, props: vec![] }),
+            Some("property") => {
+                let e = elems.last_mut().ok_or("PLY property before any element")?;
+                if w.get(1) == Some(&"list") && w.len() >= 5 {
+                    e.props.push(Prop { name: w[4].to_string(), ty: String::new(), list: Some((w[2].to_string(), w[3].to_string())) });
+                } else if w.len() >= 3 {
+                    e.props.push(Prop { name: w[2].to_string(), ty: w[1].to_string(), list: None });
+                }
+            }
+            _ => {}
+        }
+    }
+    let size = |t: &str| -> usize {
+        match t {
+            "char" | "uchar" | "int8" | "uint8" => 1,
+            "short" | "ushort" | "int16" | "uint16" => 2,
+            "int" | "uint" | "float" | "int32" | "uint32" | "float32" => 4,
+            "double" | "float64" => 8,
+            _ => 4,
+        }
+    };
+    let ascii = format == "ascii";
+    let big = format == "binary_big_endian";
+    let mut m = Mesh::new();
+    let mut pos = body;
+    let mut words = if ascii { String::from_utf8_lossy(&data[body..]).split_whitespace().map(|s| s.to_string()).collect::<Vec<_>>() } else { vec![] }.into_iter();
+    let read_bin = |t: &str, pos: &mut usize| -> Res<f64> {
+        let n = size(t);
+        if *pos + n > data.len() {
+            return Err("The PLY file ends early".into());
+        }
+        let mut b = [0u8; 8];
+        b[..n].copy_from_slice(&data[*pos..*pos + n]);
+        if big {
+            b[..n].reverse();
+        }
+        *pos += n;
+        Ok(match t {
+            "char" | "int8" => b[0] as i8 as f64,
+            "uchar" | "uint8" => b[0] as f64,
+            "short" | "int16" => i16::from_le_bytes([b[0], b[1]]) as f64,
+            "ushort" | "uint16" => u16::from_le_bytes([b[0], b[1]]) as f64,
+            "int" | "int32" => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+            "uint" | "uint32" => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+            "float" | "float32" => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+            "double" | "float64" => f64::from_le_bytes(b),
+            _ => 0.0,
+        })
+    };
+    let mut faces = 0usize;
+    for e in &elems {
+        for _ in 0..e.count {
+            let mut p = DVec3::ZERO;
+            let mut poly: Vec<u32> = vec![];
+            for pr in &e.props {
+                if let Some((ct, it)) = &pr.list {
+                    let n = if ascii { words.next().and_then(|w| w.parse::<f64>().ok()).ok_or("Bad PLY list")? } else { read_bin(ct, &mut pos)? } as usize;
+                    let mut vals = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        vals.push(if ascii { words.next().and_then(|w| w.parse::<f64>().ok()).ok_or("Bad PLY list value")? } else { read_bin(it, &mut pos)? });
+                    }
+                    if e.name == "face" && (pr.name == "vertex_indices" || pr.name == "vertex_index") {
+                        poly = vals.into_iter().map(|v| v as u32).collect();
+                    }
+                } else {
+                    let v = if ascii { words.next().and_then(|w| w.parse::<f64>().ok()).ok_or("Bad PLY value")? } else { read_bin(&pr.ty, &mut pos)? };
+                    if e.name == "vertex" {
+                        match pr.name.as_str() {
+                            "x" => p.x = v,
+                            "y" => p.y = v,
+                            "z" => p.z = v,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if e.name == "vertex" {
+                m.add_vert(p);
+            } else if e.name == "face" && poly.len() >= 3 {
+                faces += 1;
+                for k in 1..poly.len() - 1 {
+                    let (a, b, c) = (poly[0], poly[k], poly[k + 1]);
+                    if (a as usize) < m.verts.len() && (b as usize) < m.verts.len() && (c as usize) < m.verts.len() {
+                        m.add_tri(a, b, c);
+                    }
+                }
+            }
+        }
+    }
+    if faces == 0 {
+        return Err("This PLY is a point cloud with no surface. In Revo Scan, mesh the scan first and export the mesh (the …_mesh.ply file, or STL).".into());
+    }
+    Ok(m)
+}
+
 pub fn read_stl(data: &[u8]) -> Res<Mesh> {
     let mut m = Mesh::new();
     let is_ascii = data.starts_with(b"solid") && {
@@ -924,8 +1047,13 @@ pub fn import_file(path: &Path) -> Res<ImportResult> {
             Ok(ImportResult { objects: vec![Imported { name, mesh: read_stl(&data)? }], colors: vec![] })
         }
         "obj" => read_obj(path),
+        "ply" => {
+            let data = std::fs::read(path).map_err(err)?;
+            let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            Ok(ImportResult { objects: vec![Imported { name, mesh: read_ply(&data)? }], colors: vec![] })
+        }
         "3mf" => read_3mf(std::fs::File::open(path).map_err(err)?),
-        _ => Err(format!("Unsupported file type: .{ext} (use STL, OBJ or 3MF)")),
+        _ => Err(format!("Unsupported file type: .{ext} (use STL, OBJ, PLY or 3MF)")),
     }
 }
 
@@ -1036,5 +1164,31 @@ mod tests {
         let pla: i64 = t[0].as_str().unwrap().parse().unwrap();
         let petg: i64 = t[3].as_str().unwrap().parse().unwrap();
         assert!(petg > pla, "{pla} {petg}");
+    }
+}
+
+#[cfg(test)]
+mod ply_tests {
+    #[test]
+    fn reads_ascii_and_binary_ply() {
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 255\n1 0 0 255\n1 1 0 255\n0 1 0 255\n4 0 1 2 3\n";
+        let m = super::read_ply(ascii).unwrap();
+        assert_eq!(m.verts.len(), 4);
+        assert_eq!(m.tris.len(), 2);
+        let mut bin = b"ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar uint vertex_indices\nend_header\n".to_vec();
+        for v in [[0f32, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]] {
+            for c in v {
+                bin.extend(c.to_le_bytes());
+            }
+        }
+        bin.push(3);
+        for i in [0u32, 1, 2] {
+            bin.extend(i.to_le_bytes());
+        }
+        let m = super::read_ply(&bin).unwrap();
+        assert_eq!(m.tris.len(), 1);
+        assert_eq!(m.verts[2].y, 3.0);
+        let cloud = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n";
+        assert!(super::read_ply(cloud).is_err());
     }
 }

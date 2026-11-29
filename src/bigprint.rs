@@ -1,0 +1,680 @@
+//! Big prints from 3D scans: clean the scan up, then cut it into pieces that each fit the
+//! printer, with holes for pins (or magnets) where the pieces meet and a label on every
+//! joining face saying which piece goes there.
+
+use crate::mesh::{Aabb, Bvh, Mesh};
+use glam::{DVec2, DVec3};
+use std::collections::HashMap;
+
+// ------------------------------------------------------------------ clean-up
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CleanOptions {
+    pub remove_scraps: bool,
+    pub fill_holes: bool,
+    /// target triangle count (0 = keep all)
+    pub target_tris: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CleanReport {
+    pub tris_before: usize,
+    pub tris_after: usize,
+    pub scraps_removed: usize,
+    pub holes_filled: usize,
+    pub closed: bool,
+}
+
+pub fn clean(m: &Mesh, o: &CleanOptions) -> (Mesh, CleanReport) {
+    let mut rep = CleanReport { tris_before: m.tris.len(), ..Default::default() };
+    let mut m = m.clone();
+    m.weld(1e-5);
+    drop_degenerate(&mut m);
+    if o.remove_scraps {
+        let (comp, n) = m.components();
+        if n > 1 {
+            let mut count = vec![0usize; n];
+            let mut boxes = vec![Aabb::empty(); n];
+            for (t, &c) in comp.iter().enumerate() {
+                count[c as usize] += 1;
+                for p in m.tri_points(t) {
+                    boxes[c as usize].grow(p);
+                }
+            }
+            let big = boxes.iter().map(|b| b.size().length()).fold(0.0, f64::max);
+            let keep: Vec<bool> = (0..n).map(|c| boxes[c].size().length() >= big * 0.05 && count[c] >= 50).collect();
+            rep.scraps_removed = keep.iter().filter(|k| !**k).count();
+            let mut tris = vec![];
+            let mut cols = vec![];
+            for (t, &c) in comp.iter().enumerate() {
+                if keep[c as usize] {
+                    tris.push(m.tris[t]);
+                    cols.push(m.colors[t]);
+                }
+            }
+            m.tris = tris;
+            m.colors = cols;
+            m.compact();
+        }
+    }
+    if o.fill_holes {
+        rep.holes_filled = fill_holes(&mut m);
+    }
+    if o.target_tris > 0 && m.tris.len() > o.target_tris {
+        m = simplify(&m, o.target_tris);
+    }
+    crate::shapes::orient_outward(&mut m);
+    rep.tris_after = m.tris.len();
+    rep.closed = crate::tools::is_closed(&m);
+    (m, rep)
+}
+
+fn drop_degenerate(m: &mut Mesh) {
+    let keep: Vec<bool> = m.tris.iter().map(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).collect();
+    if keep.iter().all(|k| *k) {
+        return;
+    }
+    let (mut tris, mut cols) = (vec![], vec![]);
+    for (i, t) in m.tris.iter().enumerate() {
+        if keep[i] {
+            tris.push(*t);
+            cols.push(m.colors[i]);
+        }
+    }
+    m.tris = tris;
+    m.colors = cols;
+}
+
+/// Close every open boundary loop with a fan of triangles. Returns how many holes were filled.
+pub fn fill_holes(m: &mut Mesh) -> usize {
+    // directed edges as they appear in triangles; a boundary edge has no reverse partner
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in &m.tris {
+        for k in 0..3 {
+            *edges.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
+        }
+    }
+    let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (&(a, b), _) in edges.iter() {
+        if !edges.contains_key(&(b, a)) {
+            next.entry(a).or_default().push(b);
+        }
+    }
+    let mut filled = 0;
+    let starts: Vec<u32> = next.keys().copied().collect();
+    for s in starts {
+        loop {
+            let Some(first) = next.get_mut(&s).and_then(|v| v.pop()) else { break };
+            let mut loop_pts = vec![s, first];
+            let mut cur = first;
+            let mut ok = false;
+            for _ in 0..1_000_000 {
+                if cur == s {
+                    ok = true;
+                    break;
+                }
+                let Some(n) = next.get_mut(&cur).and_then(|v| v.pop()) else { break };
+                loop_pts.push(n);
+                cur = n;
+            }
+            if !ok || loop_pts.len() < 4 {
+                continue;
+            }
+            loop_pts.pop(); // last == s
+            let c = loop_pts.iter().map(|&i| m.verts[i as usize]).sum::<DVec3>() / loop_pts.len() as f64;
+            if loop_pts.len() == 3 {
+                m.add_tri(loop_pts[1], loop_pts[0], loop_pts[2]);
+            } else {
+                let ci = m.add_vert(c);
+                for i in 0..loop_pts.len() {
+                    let (a, b) = (loop_pts[i], loop_pts[(i + 1) % loop_pts.len()]);
+                    m.add_tri(b, a, ci);
+                }
+            }
+            filled += 1;
+        }
+    }
+    filled
+}
+
+/// Reduce the triangle count while keeping the shape (meshoptimizer's edge-collapse).
+pub fn simplify(m: &Mesh, target: usize) -> Mesh {
+    let pos: Vec<f32> = m.verts.iter().flat_map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect();
+    let idx: Vec<u32> = m.tris.iter().flat_map(|t| *t).collect();
+    let bytes: Vec<u8> = pos.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let Ok(adapter) = meshopt::VertexDataAdapter::new(&bytes, 12, 0) else { return m.clone() };
+    let out = meshopt::simplify(&idx, &adapter, target * 3, 0.02, meshopt::SimplifyOptions::None, None);
+    if out.len() < 12 {
+        return m.clone();
+    }
+    let mut r = Mesh::new();
+    r.verts = m.verts.clone();
+    for t in out.chunks(3) {
+        r.add_tri(t[0], t[1], t[2]);
+    }
+    r.compact();
+    r
+}
+
+/// Slice off the bottom `mm` so the part stands on a flat base (and sits at z = 0).
+pub fn flat_base(m: &Mesh, mm: f64) -> Mesh {
+    let b = m.bounds();
+    let mut out = if mm > 0.01 {
+        let lo = b.min - DVec3::splat(10.0);
+        let hi = DVec3::new(b.max.x + 10.0, b.max.y + 10.0, b.min.z + mm);
+        crate::parts::cut(m.clone(), vec![crate::parts::cube(lo, hi)])
+    } else {
+        m.clone()
+    };
+    let nb = out.bounds();
+    out.translate(DVec3::new(0.0, 0.0, -nb.min.z));
+    out
+}
+
+// ------------------------------------------------------------------ planning
+
+/// Where to cut along each axis (world mm), sorted.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Plan {
+    pub cuts: [Vec<f64>; 3],
+}
+
+/// The fewest evenly spaced cuts so every piece fits in `max` (the printer's usable volume).
+pub fn auto_plan(b: &Aabb, max: DVec3) -> Plan {
+    let mut p = Plan::default();
+    for a in 0..3 {
+        let len = b.max[a] - b.min[a];
+        let n = ((len / max[a]).ceil() as usize).max(1);
+        p.cuts[a] = (1..n).map(|k| b.min[a] + len * k as f64 / n as f64).collect();
+    }
+    p
+}
+
+pub fn evenly(b: &Aabb, axis: usize, pieces: usize) -> Vec<f64> {
+    let len = b.max[axis] - b.min[axis];
+    (1..pieces.max(1)).map(|k| b.min[axis] + len * k as f64 / pieces as f64).collect()
+}
+
+/// Size of the biggest cell in the plan (ignoring empty space around the part).
+pub fn biggest_cell(b: &Aabb, p: &Plan) -> DVec3 {
+    let mut out = DVec3::ZERO;
+    for a in 0..3 {
+        let mut edges = vec![b.min[a]];
+        edges.extend(p.cuts[a].iter().copied());
+        edges.push(b.max[a]);
+        out[a] = edges.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ cutting
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Joint {
+    None,
+    /// printed pins: diameter, length into each piece
+    Pins { d: f64, depth: f64 },
+    /// round magnets: diameter, thickness (one magnet in each piece)
+    Magnets { d: f64, thick: f64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CutOptions {
+    pub joint: Joint,
+    /// extra room around pins / magnets (radius)
+    pub gap: f64,
+    pub labels: bool,
+}
+
+pub struct Piece {
+    pub number: usize,
+    pub mesh: Mesh,
+}
+
+pub struct CutResult {
+    pub pieces: Vec<Piece>,
+    pub joints: usize,
+    pub unlabelled: usize,
+}
+
+/// One flat face where two pieces meet.
+struct Face {
+    axis: usize,
+    at: f64,
+    /// (lower cell, upper cell) flattened indices
+    lo: usize,
+    hi: usize,
+    /// the face's rectangle in the other two axes
+    rect: (DVec2, DVec2),
+}
+
+fn other_axes(a: usize) -> (usize, usize) {
+    match a {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    }
+}
+
+fn axis_vec(a: usize) -> DVec3 {
+    [DVec3::X, DVec3::Y, DVec3::Z][a]
+}
+
+fn cylinder_along(axis: usize, c: DVec3, r: f64, half: f64) -> Mesh {
+    let mut cyl = crate::parts::cyl_z(0.0, 0.0, r, -half, half, 32);
+    for p in &mut cyl.verts {
+        let q = *p;
+        *p = match axis {
+            0 => DVec3::new(q.z, q.x, q.y),
+            1 => DVec3::new(q.x, q.z, q.y),
+            _ => q,
+        } + c;
+    }
+    crate::shapes::orient_outward(&mut cyl);
+    cyl
+}
+
+/// Spots on a face that are well inside the part, grouped into islands (separate areas
+/// of material, like two legs). Each spot carries its distance to the surface.
+fn face_spots(m: &Mesh, bvh: &Bvh, f: &Face, need: f64, depth: f64) -> Vec<Vec<(DVec3, f64)>> {
+    let (u, v) = other_axes(f.axis);
+    let n = axis_vec(f.axis);
+    let (r0, r1) = f.rect;
+    let span = (r1 - r0).max_element();
+    let step = (span / 45.0).max(1.5);
+    let nu = ((r1.x - r0.x) / step).floor() as usize + 1;
+    let nv = ((r1.y - r0.y) / step).floor() as usize + 1;
+    let mut grid: Vec<Option<f64>> = vec![None; nu * nv];
+    let dir = (axis_vec(u) * 0.37 + axis_vec(v) * 0.61 + n * 0.11).normalize();
+    for i in 0..nu {
+        for j in 0..nv {
+            let pu = r0.x + step * (i as f64 + 0.5);
+            let pv = r0.y + step * (j as f64 + 0.5);
+            // keep clear of the other cuts round the edge of this face
+            if pu - r0.x < need || r1.x - pu < need || pv - r0.y < need || r1.y - pv < need {
+                continue;
+            }
+            let mut p = DVec3::ZERO;
+            p[f.axis] = f.at;
+            p[u] = pu;
+            p[v] = pv;
+            let ok = [-0.9, 0.0, 0.9].iter().all(|&k| crate::split::inside(m, bvh, p + n * k * depth, dir));
+            if !ok {
+                continue;
+            }
+            let d = crate::split::dist_to_surface(m, bvh, p, need * 3.0 + 10.0);
+            if d >= need {
+                grid[i * nv + j] = Some(d);
+            }
+        }
+    }
+    // islands by grid adjacency
+    let mut seen = vec![false; nu * nv];
+    let mut islands = vec![];
+    for s in 0..nu * nv {
+        if seen[s] || grid[s].is_none() {
+            continue;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        let mut isl = vec![];
+        while let Some(k) = stack.pop() {
+            let (i, j) = (k / nv, k % nv);
+            let mut p = DVec3::ZERO;
+            p[f.axis] = f.at;
+            p[u] = r0.x + step * (i as f64 + 0.5);
+            p[v] = r0.y + step * (j as f64 + 0.5);
+            isl.push((p, grid[k].unwrap()));
+            let mut nb = vec![];
+            if i > 0 {
+                nb.push(k - nv);
+            }
+            if i + 1 < nu {
+                nb.push(k + nv);
+            }
+            if j > 0 {
+                nb.push(k - 1);
+            }
+            if j + 1 < nv {
+                nb.push(k + 1);
+            }
+            for q in nb {
+                if !seen[q] && grid[q].is_some() {
+                    seen[q] = true;
+                    stack.push(q);
+                }
+            }
+        }
+        islands.push(isl);
+    }
+    islands
+}
+
+/// Up to two spots per island, as far apart as possible.
+fn pick_pins(islands: &[Vec<(DVec3, f64)>]) -> Vec<DVec3> {
+    let mut out = vec![];
+    for isl in islands {
+        if isl.is_empty() {
+            continue;
+        }
+        if isl.len() < 4 {
+            out.push(isl[isl.len() / 2].0);
+            continue;
+        }
+        // farthest pair (sampled, so big islands stay quick)
+        let stride = (isl.len() / 300).max(1);
+        let pts: Vec<DVec3> = isl.iter().step_by(stride).map(|s| s.0).collect();
+        let mut best = (0, 0, -1.0);
+        for i in 0..pts.len() {
+            for j in i + 1..pts.len() {
+                let d = pts[i].distance_squared(pts[j]);
+                if d > best.2 {
+                    best = (i, j, d);
+                }
+            }
+        }
+        out.push(pts[best.0]);
+        if best.2.sqrt() > 12.0 {
+            out.push(pts[best.1]);
+        }
+    }
+    out
+}
+
+/// Text cut `depth` into a face: `side` = +1 when the piece is on the +axis side of the face.
+fn label_cutter(text: &str, at: DVec3, axis: usize, side: f64, h: f64, depth: f64) -> Mesh {
+    let outl = crate::extras::text_outlines(text, h, 0.0);
+    if outl.is_empty() {
+        return Mesh::new();
+    }
+    let mut m = crate::parts::solid(crate::shapes::extrude(&crate::shapes::nest_contours(outl), -0.5, depth));
+    // text drawn in XY with +Z pointing into the material; build a frame for this face so
+    // it reads the right way round when you look at the face from outside
+    let n = axis_vec(axis) * side; // into the material
+    let (ua, va) = other_axes(axis);
+    let mut u = axis_vec(ua);
+    let w = axis_vec(va);
+    // looking at the face from outside you look along +n; text x × y must point at the viewer (-n)
+    if u.cross(w).dot(-n) < 0.0 {
+        u = -u;
+    }
+    for p in &mut m.verts {
+        let q = *p;
+        *p = at + u * q.x + w * q.y + n * q.z;
+    }
+    crate::shapes::orient_outward(&mut m);
+    m
+}
+
+/// Cut the part into the pieces of `plan`. `progress(done, total)` is called as pieces finish.
+pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize)) -> Result<CutResult, String> {
+    let b = m.bounds();
+    let edges: Vec<Vec<f64>> = (0..3)
+        .map(|a| {
+            let mut e = vec![b.min[a] - 1.0];
+            e.extend(plan.cuts[a].iter().copied().filter(|c| *c > b.min[a] + 0.5 && *c < b.max[a] - 0.5));
+            e.push(b.max[a] + 1.0);
+            e
+        })
+        .collect();
+    let dims = [edges[0].len() - 1, edges[1].len() - 1, edges[2].len() - 1];
+    let cell = |i: usize, j: usize, k: usize| (k * dims[1] + j) * dims[0] + i;
+    let cell_box = |i: usize, j: usize, k: usize| Aabb { min: DVec3::new(edges[0][i], edges[1][j], edges[2][k]), max: DVec3::new(edges[0][i + 1], edges[1][j + 1], edges[2][k + 1]) };
+    let ncell = dims[0] * dims[1] * dims[2];
+    let bvh = Bvh::build(m);
+
+    // which cells have any material (cheap test on triangle boxes)
+    let mut has = vec![false; ncell];
+    let mut tb = vec![];
+    for i in 0..dims[0] {
+        for j in 0..dims[1] {
+            for k in 0..dims[2] {
+                tb.clear();
+                bvh.query_box(&cell_box(i, j, k), &mut tb);
+                has[cell(i, j, k)] = !tb.is_empty();
+            }
+        }
+    }
+
+    // the faces between neighbouring cells
+    let mut faces = vec![];
+    for a in 0..3 {
+        let (u, v) = other_axes(a);
+        for i in 0..dims[0] {
+            for j in 0..dims[1] {
+                for k in 0..dims[2] {
+                    let idx = [i, j, k];
+                    if idx[a] + 1 >= dims[a] {
+                        continue;
+                    }
+                    let mut up = idx;
+                    up[a] += 1;
+                    let (c0, c1) = (cell(i, j, k), cell(up[0], up[1], up[2]));
+                    if !has[c0] || !has[c1] {
+                        continue;
+                    }
+                    let bx = cell_box(i, j, k);
+                    faces.push(Face { axis: a, at: bx.max[a], lo: c0, hi: c1, rect: (DVec2::new(bx.min[u], bx.min[v]), DVec2::new(bx.max[u], bx.max[v])) });
+                }
+            }
+        }
+    }
+
+    // number the pieces bottom to top, then front to back, left to right
+    let mut number = vec![0usize; ncell];
+    let mut nxt = 1;
+    for k in 0..dims[2] {
+        for j in 0..dims[1] {
+            for i in 0..dims[0] {
+                if has[cell(i, j, k)] {
+                    number[cell(i, j, k)] = nxt;
+                    nxt += 1;
+                }
+            }
+        }
+    }
+
+    // joints and labels on each face
+    let (jr, jdepth) = match o.joint {
+        Joint::None => (0.0, 0.0),
+        Joint::Pins { d, depth } => (d / 2.0 + o.gap, depth + 0.5),
+        Joint::Magnets { d, thick } => (d / 2.0 + o.gap, thick + 0.3),
+    };
+    let mut holes: Vec<Vec<Mesh>> = vec![vec![]; ncell];
+    let mut joints = 0;
+    let mut unlabelled = 0;
+    for f in &faces {
+        let need = if jr > 0.0 { jr + 2.0 } else { 4.0 };
+        let islands = face_spots(m, &bvh, f, need, jdepth.max(1.0));
+        let pins = if jr > 0.0 { pick_pins(&islands) } else { vec![] };
+        for p in &pins {
+            let cyl = cylinder_along(f.axis, *p, jr, jdepth);
+            holes[f.lo].push(cyl.clone());
+            holes[f.hi].push(cyl);
+            joints += 1;
+        }
+        if o.labels {
+            for (cellid, side, other) in [(f.lo, -1.0, f.hi), (f.hi, 1.0, f.lo)] {
+                let text = format!("{}-{}", number[cellid], number[other]);
+                let mut placed = false;
+                for h in [7.0, 5.0, 3.5] {
+                    let half_w = h * 0.36 * text.len() as f64 + 1.0;
+                    let spot = islands
+                        .iter()
+                        .flatten()
+                        .filter(|(p, d)| *d >= half_w.max(h * 0.6) + 0.5 && pins.iter().all(|q| q.distance(*p) >= jr + half_w + 1.0))
+                        .max_by(|a, b| a.1.total_cmp(&b.1));
+                    if let Some((p, _)) = spot {
+                        // sit the text just on this piece's side of the cut
+                        let c = label_cutter(&text, *p, f.axis, side, h, 0.6);
+                        if !c.tris.is_empty() {
+                            holes[cellid].push(c);
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if !placed {
+                    unlabelled += 1;
+                }
+            }
+        }
+    }
+
+    // cut each piece out
+    let big = Aabb { min: b.min - DVec3::splat(20.0), max: b.max + DVec3::splat(20.0) };
+    let total = has.iter().filter(|h| **h).count();
+    let mut pieces = vec![];
+    for k in 0..dims[2] {
+        for j in 0..dims[1] {
+            for i in 0..dims[0] {
+                let c = cell(i, j, k);
+                if !has[c] {
+                    continue;
+                }
+                let bx = cell_box(i, j, k);
+                // six slabs covering everything outside this cell
+                let mut cutters = vec![];
+                for a in 0..3 {
+                    let mut lo_max = big.max;
+                    lo_max[a] = bx.min[a];
+                    if bx.min[a] > big.min[a] {
+                        cutters.push(crate::parts::cube(big.min, lo_max));
+                    }
+                    let mut hi_min = big.min;
+                    hi_min[a] = bx.max[a];
+                    if bx.max[a] < big.max[a] {
+                        cutters.push(crate::parts::cube(hi_min, big.max));
+                    }
+                }
+                cutters.extend(holes[c].iter().cloned());
+                let piece = crate::csg::combine(&[m.clone()], &cutters).mesh;
+                if piece.tris.len() >= 4 && piece.volume() > 1.0 {
+                    pieces.push(Piece { number: number[c], mesh: piece });
+                }
+                progress(pieces.len(), total);
+            }
+        }
+    }
+    if pieces.is_empty() {
+        return Err("Cutting failed — the scan may not be a closed solid. Try Clean up first.".into());
+    }
+    Ok(CutResult { pieces, joints, unlabelled })
+}
+
+// ------------------------------------------------------------------ plates
+
+/// Pack footprints (w, d) onto plates of size `bed`, biggest first, each into the first
+/// plate with room (shelves left to right, front to back). Returns (plate, x, y) of each
+/// footprint's min corner, relative to the plate's centre.
+pub fn pack(sizes: &[DVec2], bed: DVec2, gap: f64) -> Vec<(usize, f64, f64)> {
+    struct Shelf {
+        y: f64,
+        h: f64,
+        x: f64,
+    }
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by(|a, b| (sizes[*b].y * sizes[*b].x).total_cmp(&(sizes[*a].y * sizes[*a].x)));
+    let mut plates: Vec<Vec<Shelf>> = vec![];
+    let mut out = vec![(0, 0.0, 0.0); sizes.len()];
+    for i in order {
+        let s = sizes[i];
+        let mut placed = None;
+        'find: for (pi, shelves) in plates.iter_mut().enumerate() {
+            for sh in shelves.iter_mut() {
+                if s.y <= sh.h + 1e-9 && sh.x + s.x <= bed.x + 1e-9 {
+                    placed = Some((pi, sh.x, sh.y));
+                    sh.x += s.x + gap;
+                    break 'find;
+                }
+            }
+            let top = shelves.last().map(|l| l.y + l.h + gap).unwrap_or(0.0);
+            if top + s.y <= bed.y + 1e-9 {
+                shelves.push(Shelf { y: top, h: s.y, x: s.x + gap });
+                placed = Some((pi, 0.0, top));
+                break;
+            }
+        }
+        let (pi, x, y) = placed.unwrap_or_else(|| {
+            plates.push(vec![Shelf { y: 0.0, h: s.y, x: s.x + gap }]);
+            (plates.len() - 1, 0.0, 0.0)
+        });
+        out[i] = (pi, x - bed.x / 2.0, y - bed.y / 2.0);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tall_box() -> Mesh {
+        // 120 x 80 x 500 block: two cuts up the height on a 300 mm printer -> 2 pieces
+        crate::parts::cube(DVec3::new(-60.0, -40.0, 0.0), DVec3::new(60.0, 40.0, 500.0))
+    }
+
+    #[test]
+    fn plan_and_cut_a_tall_block_with_pins_and_labels() {
+        let m = tall_box();
+        let plan = auto_plan(&m.bounds(), DVec3::new(290.0, 300.0, 300.0));
+        assert_eq!(plan.cuts[2].len(), 1);
+        assert!(plan.cuts[0].is_empty() && plan.cuts[1].is_empty());
+        let r = cut(&m, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true }, &|_, _| {}).unwrap();
+        assert_eq!(r.pieces.len(), 2);
+        assert_eq!(r.joints, 2);
+        assert_eq!(r.unlabelled, 0);
+        let v: f64 = r.pieces.iter().map(|p| p.mesh.volume()).sum();
+        let full = 120.0 * 80.0 * 500.0;
+        assert!(v < full && v > full * 0.99, "{v}");
+        for p in &r.pieces {
+            assert!(crate::tools::is_closed(&p.mesh), "piece {} not closed", p.number);
+            assert!(p.mesh.bounds().size().z <= 300.0);
+        }
+    }
+
+    #[test]
+    fn two_legs_get_their_own_pins() {
+        let mut m = crate::parts::cube(DVec3::new(-60.0, -20.0, 0.0), DVec3::new(-20.0, 20.0, 400.0));
+        m.append(&crate::parts::cube(DVec3::new(20.0, -20.0, 0.0), DVec3::new(60.0, 20.0, 400.0)));
+        let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
+        let r = cut(&m, &plan, &CutOptions { joint: Joint::Magnets { d: 6.0, thick: 3.0 }, gap: 0.1, labels: true }, &|_, _| {}).unwrap();
+        assert_eq!(r.pieces.len(), 2);
+        assert!(r.joints >= 2, "{}", r.joints);
+    }
+
+    #[test]
+    fn holes_get_filled() {
+        let mut m = crate::parts::cube(DVec3::ZERO, DVec3::splat(20.0));
+        // knock out two triangles to make a hole
+        m.tris.truncate(m.tris.len() - 2);
+        m.colors.truncate(m.tris.len());
+        let (c, rep) = clean(&m, &CleanOptions { remove_scraps: true, fill_holes: true, target_tris: 0 });
+        assert_eq!(rep.holes_filled, 1);
+        assert!(rep.closed && crate::tools::is_closed(&c));
+    }
+
+    #[test]
+    fn simplify_keeps_a_sphere_round() {
+        let s = crate::shapes::Shape::Sphere { steps: 96 }.generate(DVec3::splat(100.0));
+        let t = simplify(&s, 2000);
+        assert!(t.tris.len() <= 2100 && t.tris.len() > 1000, "{}", t.tris.len());
+        assert!((t.volume() - s.volume()).abs() / s.volume() < 0.03);
+    }
+
+    #[test]
+    fn packing_spills_onto_new_plates() {
+        let sizes = vec![DVec2::new(200.0, 200.0); 3];
+        let p = pack(&sizes, DVec2::new(305.0, 320.0), 8.0);
+        let plates: std::collections::HashSet<usize> = p.iter().map(|x| x.0).collect();
+        assert_eq!(plates.len(), 3);
+        // small pins fill the gaps on the first plate instead of making new plates
+        let mut sizes = vec![DVec2::new(250.0, 250.0); 2];
+        sizes.extend(vec![DVec2::new(6.0, 6.0); 20]);
+        let p = pack(&sizes, DVec2::new(305.0, 320.0), 6.0);
+        assert_eq!(p.iter().map(|x| x.0).max().unwrap(), 1);
+        for (i, s) in sizes.iter().enumerate() {
+            let (_, x, y) = p[i];
+            assert!(x + s.x <= 152.5 + 1e-6 && y + s.y <= 160.0 + 1e-6);
+        }
+    }
+}

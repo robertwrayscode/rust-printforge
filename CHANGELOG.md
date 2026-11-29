@@ -2,6 +2,22 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.18.0 — 2026-11-28
+- **Big print — cut into pieces** (Inspector, for any part): made for 3D scans and anything
+  too big for the plate.
+  1. **Tidy up**: welds the scan, removes floating bits, fills holes, reduces the triangle
+     count (Low / Medium / High / Keep all) and can slice a flat base.
+  2. **Size**: set the final size with the normal Size boxes.
+  3. **Pieces**: works out the fewest cuts so every piece fits the H2C; change the number of
+     pieces per direction and slide each cut (shown as orange planes) away from details.
+  4. **Joining**: holes for printed pins, pockets for magnets, or glue only. Every separate
+     area of a cut (e.g. two legs) gets its own pins.
+  - Each joining face is engraved with e.g. **3-7** (piece 3, joins piece 7).
+  - Pieces and pins are spread across as many plates as needed; small pins fill the gaps.
+- **PLY import** (ASCII and binary), as exported by Revopoint and other scanners.
+- With many plates, the plate tabs turn into ◀ Plate 3 of 16 ▶ with a list, so they no longer
+  run under the view buttons.
+
 ## 1.17.0 — 2026-11-28
 - **Tidier Shapes library**:
   - Each section shows one row; "Show all" (or "+ N more") opens the rest, and it remembers.

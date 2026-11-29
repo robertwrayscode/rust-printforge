@@ -366,6 +366,7 @@ pub struct App {
     split_pins: bool,
     split_pin_d: f64,
     split_preview: Option<(u64, usize, f64)>,
+    big: BigPrint,
     split_apply: Option<u64>,
     thread_outside: bool,
     thread_d: Option<(u64, f64)>,
@@ -518,6 +519,7 @@ impl App {
             split_pins: true,
             split_pin_d: 5.0,
             split_preview: None,
+            big: BigPrint::default(),
             split_apply: None,
             thread_outside: true,
             thread_d: None,
@@ -1025,29 +1027,51 @@ impl App {
     /// Plate tabs along the top-left of the viewport.
     fn plate_tabs(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let n = self.doc.plate_count();
-        let area = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new((rect.width() - 220.0).max(120.0), 26.0));
+        // leave room for the view buttons on the right
+        let avail = (rect.width() - 310.0).max(150.0);
+        let area = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(avail, 26.0));
         let mut go = None;
         let mut add = false;
         let mut remove = None;
+        let count_of = |p: usize| if p == self.doc.plate { self.doc.objects.len() } else { self.doc.plates.get(p).map_or(0, |v| v.len()) };
+        let compact = n as f32 * 86.0 + 70.0 > avail;
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             ui.horizontal(|ui| {
-                for p in 0..n {
-                    let count = if p == self.doc.plate { self.doc.objects.len() } else { self.doc.plates.get(p).map_or(0, |v| v.len()) };
-                    let label = if n == 1 { "Plate 1".to_string() } else { format!("Plate {} ({count})", p + 1) };
-                    let r = ui.selectable_label(p == self.doc.plate, label).on_hover_text("Each plate prints separately. Bambu Studio gets every plate in one file.");
-                    if r.clicked() {
-                        go = Some(p);
+                if compact {
+                    // too many plates for tabs: arrows and a list
+                    let cur = self.doc.plate;
+                    if ui.add_enabled(cur > 0, egui::Button::new("◀").small()).on_hover_text("Previous plate").clicked() {
+                        go = Some(cur - 1);
                     }
-                    r.context_menu(|ui| {
-                        if count == 0 && n > 1 {
-                            if ui.button("Delete this empty plate").clicked() {
-                                remove = Some(p);
-                                ui.close();
+                    egui::ComboBox::from_id_salt("plate_pick").selected_text(format!("Plate {} of {n}  ({})", cur + 1, count_of(cur))).width(150.0).show_ui(ui, |ui| {
+                        for p in 0..n {
+                            if ui.selectable_label(p == cur, format!("Plate {}  ({} parts)", p + 1, count_of(p))).clicked() {
+                                go = Some(p);
                             }
-                        } else {
-                            ui.label("Only empty plates can be deleted.");
                         }
                     });
+                    if ui.add_enabled(cur + 1 < n, egui::Button::new("▶").small()).on_hover_text("Next plate").clicked() {
+                        go = Some(cur + 1);
+                    }
+                } else {
+                    for p in 0..n {
+                        let count = count_of(p);
+                        let label = if n == 1 { "Plate 1".to_string() } else { format!("Plate {} ({count})", p + 1) };
+                        let r = ui.selectable_label(p == self.doc.plate, label).on_hover_text("Each plate prints separately. Bambu Studio gets every plate in one file.");
+                        if r.clicked() {
+                            go = Some(p);
+                        }
+                        r.context_menu(|ui| {
+                            if count == 0 && n > 1 {
+                                if ui.button("Delete this empty plate").clicked() {
+                                    remove = Some(p);
+                                    ui.close();
+                                }
+                            } else {
+                                ui.label("Only empty plates can be deleted.");
+                            }
+                        });
+                    }
                 }
                 if ui.small_button("+ Plate").on_hover_text("Add another build plate").clicked() {
                     add = true;
@@ -1996,7 +2020,7 @@ impl App {
     }
 
     fn import(&mut self) {
-        let Some(paths) = rfd::FileDialog::new().add_filter("3D models, pictures, SVG", &["stl", "obj", "3mf", "png", "jpg", "jpeg", "svg"]).pick_files() else { return };
+        let Some(paths) = rfd::FileDialog::new().add_filter("3D models, scans, pictures, SVG", &["stl", "obj", "ply", "3mf", "png", "jpg", "jpeg", "svg"]).pick_files() else { return };
         for p in paths {
             self.import_path(&p);
         }
@@ -3512,6 +3536,267 @@ impl App {
         };
     }
 
+    fn big_print_section(&mut self, ui: &mut egui::Ui, id: u64, wb: Aabb) {
+        let busy = self.big.job.is_some();
+        ui.label(RichText::new("For 3D scans and anything too big for the plate: tidy it up, set the size, then cut it into pieces that fit, with pins or magnets and numbered joining faces.").small().weak());
+        let tris = self.doc.find(id).map(|o| self.cache.world_mesh(o).tris.len()).unwrap_or(0);
+        ui.add_space(4.0);
+        ui.label(RichText::new("1  Tidy up the scan").strong());
+        ui.label(RichText::new(format!("Now {} triangles.", group_digits(tris))).small().weak());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.big.scraps, "Remove floating bits");
+            ui.checkbox(&mut self.big.fill, "Fill holes");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Detail");
+            for (i, (n, tip)) in [("Low", "150,000 triangles — quickest"), ("Medium", "300,000 triangles"), ("High", "600,000 triangles — slowest to cut"), ("Keep all", "Don't reduce")].iter().enumerate() {
+                ui.selectable_value(&mut self.big.detail, i, *n).on_hover_text(*tip);
+            }
+        });
+        ui.add(egui::Slider::new(&mut self.big.base_mm, 0.0..=40.0).text("flat base: slice off bottom (mm)"));
+        if ui.add_enabled(!busy, egui::Button::new("Tidy up")).on_hover_text("Weld, remove scraps, close holes, reduce triangles and flatten the base. Ctrl+Z undoes it.").clicked() {
+            self.start_big_clean(id);
+        }
+        if let Some(r) = &self.big.report {
+            let txt = format!(
+                "{}{} down to {} triangles.{}",
+                if r.holes_filled > 0 { format!("Filled {} hole{}. ", r.holes_filled, if r.holes_filled == 1 { "" } else { "s" }) } else { String::new() },
+                group_digits(r.tris_before),
+                group_digits(r.tris_after),
+                if r.scraps_removed > 0 { format!(" Removed {} floating bit{}.", r.scraps_removed, if r.scraps_removed == 1 { "" } else { "s" }) } else { String::new() }
+            );
+            ui.label(RichText::new(txt).small());
+            if r.closed {
+                ui.label(RichText::new("✔ Closed solid — ready to cut").small().color(crate::theme::export_green()));
+            } else {
+                ui.label(RichText::new("⚠ Still has gaps. Cutting may fail; try Repair selected mesh (Edit menu), then Tidy up again.").small().color(crate::theme::warn()));
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("2  Final size").strong());
+        ui.label(RichText::new(format!("Now {:.0} × {:.0} × {:.0} mm. Set W, D or H under Size below with Keep proportions ticked.", wb.size().x, wb.size().y, wb.size().z)).small().weak());
+        ui.add_space(6.0);
+        ui.label(RichText::new("3  Pieces").strong());
+        let p = &self.doc.printer;
+        let max = DVec3::new(p.bed[0] - 10.0, p.bed[1] - 10.0, p.height - 10.0);
+        let needs_new = self.big.plan.as_ref().map(|(pid, _, b)| *pid != id || (b.size() - wb.size()).length() > 0.01 || (b.min - wb.min).length() > 0.01).unwrap_or(true);
+        if needs_new {
+            self.big.plan = Some((id, crate::bigprint::auto_plan(&wb, max), wb));
+        }
+        let mut plan = self.big.plan.as_ref().unwrap().1.clone();
+        let mut changed = false;
+        for (a, name) in ["Across (X)", "Front to back (Y)", "Height (Z)"].iter().enumerate() {
+            let n = plan.cuts[a].len() + 1;
+            ui.horizontal(|ui| {
+                ui.label(format!("{name}:"));
+                if ui.small_button("−").clicked() && n > 1 {
+                    plan.cuts[a] = crate::bigprint::evenly(&wb, a, n - 1);
+                    changed = true;
+                }
+                ui.label(RichText::new(format!("{n}")).strong());
+                if ui.small_button("+").clicked() && n < 12 {
+                    plan.cuts[a] = crate::bigprint::evenly(&wb, a, n + 1);
+                    changed = true;
+                }
+                ui.label(RichText::new(if n == 1 { "piece" } else { "pieces" }).weak());
+            });
+            for k in 0..plan.cuts[a].len() {
+                let lo = if k == 0 { wb.min[a] } else { plan.cuts[a][k - 1] } + 5.0;
+                let hi = if k + 1 < plan.cuts[a].len() { plan.cuts[a][k + 1] } else { wb.max[a] } - 5.0;
+                if hi > lo {
+                    let mut v = plan.cuts[a][k];
+                    if ui.add(egui::Slider::new(&mut v, lo..=hi).text(format!("cut {}", k + 1)).fixed_decimals(0)).changed() {
+                        plan.cuts[a][k] = v;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if ui.small_button("Fewest pieces that fit").clicked() {
+            plan = crate::bigprint::auto_plan(&wb, max);
+            changed = true;
+        }
+        if changed {
+            self.big.plan = Some((id, plan.clone(), wb));
+        }
+        let cell = crate::bigprint::biggest_cell(&wb, &plan);
+        let fits = cell.x <= max.x + 10.0 && cell.y <= max.y + 10.0 && cell.z <= max.z + 10.0;
+        let cells: usize = plan.cuts.iter().map(|c| c.len() + 1).product();
+        let txt = format!("Up to {cells} pieces · biggest {:.0} × {:.0} × {:.0} mm", cell.x, cell.y, cell.z);
+        ui.label(RichText::new(txt).small());
+        if fits {
+            ui.label(RichText::new("✔ Every piece fits the H2C").small().color(crate::theme::export_green()));
+        } else {
+            ui.label(RichText::new("✖ Some pieces are too big for the plate — add more pieces").small().color(crate::theme::error()));
+        }
+        ui.label(RichText::new("The orange planes in the view show the cuts. Move them away from faces and fine details.").small().weak());
+        ui.add_space(6.0);
+        ui.label(RichText::new("4  Joining the pieces").strong());
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.big.joint, 0, "Pins");
+            ui.radio_value(&mut self.big.joint, 1, "Magnets");
+            ui.radio_value(&mut self.big.joint, 2, "Glue only");
+        });
+        match self.big.joint {
+            0 => {
+                ui.add(egui::Slider::new(&mut self.big.pin_d, 3.0..=12.0).text("pin diameter (mm)"));
+                ui.add(egui::Slider::new(&mut self.big.pin_depth, 4.0..=20.0).text("into each piece (mm)"));
+                ui.label(RichText::new("The pins print separately; glue them in as you assemble.").small().weak());
+            }
+            1 => {
+                ui.horizontal(|ui| {
+                    ui.label("Magnet");
+                    ui.add(egui::DragValue::new(&mut self.big.mag_d).range(3.0..=20.0).speed(0.1).suffix(" mm across"));
+                    ui.add(egui::DragValue::new(&mut self.big.mag_t).range(1.0..=10.0).speed(0.1).suffix(" mm thick"));
+                });
+                ui.label(RichText::new("One pocket on each side of a joint: press or glue in a magnet, checking the poles attract before the glue sets. Lets you take the model apart again.").small().weak());
+            }
+            _ => {}
+        }
+        ui.checkbox(&mut self.big.labels, "Number the joining faces").on_hover_text("Each joining face gets e.g. \"3-7\": this is piece 3, and it joins piece 7 (whose face says 7-3)");
+        ui.add_space(4.0);
+        let can = !busy && fits && cells > 1;
+        if ui.add_enabled(can, egui::Button::new(RichText::new("Cut into pieces").strong())).on_disabled_hover_text(if cells <= 1 { "Add at least one cut" } else if !fits { "Some pieces are still too big" } else { "Working…" }).clicked() {
+            self.start_big_cut(id);
+        }
+        if let Some(job) = &self.big.job {
+            let (d, t, what) = job.progress.lock().map(|g| g.clone()).unwrap_or_default();
+            if t > 0 {
+                ui.add(egui::ProgressBar::new(d as f32 / t as f32).text(format!("{what} {d} of {t}")));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(what);
+                });
+            }
+        }
+    }
+
+    fn start_big_clean(&mut self, id: u64) {
+        let Some(o) = self.doc.find(id).cloned() else { return };
+        let mut wm = self.cache.world_mesh(&o);
+        wm.fill_unset_color(o.color);
+        let opts = crate::bigprint::CleanOptions { remove_scraps: self.big.scraps, fill_holes: self.big.fill, target_tris: [150_000, 300_000, 600_000, 0][self.big.detail.min(3)] };
+        let base = self.big.base_mm;
+        let progress = Arc::new(std::sync::Mutex::new((0, 0, "Tidying up the scan…".to_string())));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (m, rep) = crate::bigprint::clean(&wm, &opts);
+            let m = if base > 0.0 { crate::bigprint::flat_base(&m, base) } else { m };
+            let _ = tx.send(BigDone::Cleaned(m, rep));
+        });
+        self.big.job = Some(BigJob { id, rx, progress });
+        self.status = "Tidying up the scan…".into();
+    }
+
+    fn start_big_cut(&mut self, id: u64) {
+        let Some(o) = self.doc.find(id).cloned() else { return };
+        let Some((_, plan, _)) = self.big.plan.clone() else { return };
+        let mut wm = self.cache.world_mesh(&o);
+        wm.fill_unset_color(o.color);
+        let gap = crate::settings::fit_gap().unwrap_or(0.15).max(0.05);
+        let joint = match self.big.joint {
+            0 => crate::bigprint::Joint::Pins { d: self.big.pin_d, depth: self.big.pin_depth },
+            1 => crate::bigprint::Joint::Magnets { d: self.big.mag_d, thick: self.big.mag_t },
+            _ => crate::bigprint::Joint::None,
+        };
+        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels };
+        let progress = Arc::new(std::sync::Mutex::new((0, 0, "Finding joints…".to_string())));
+        let pr = progress.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = crate::bigprint::cut(&wm, &plan, &opts, &|d, t| {
+                if let Ok(mut g) = pr.lock() {
+                    *g = (d, t, "Cutting piece".into());
+                }
+            });
+            let _ = tx.send(match r {
+                Ok(r) => BigDone::Cut(r, joint),
+                Err(e) => BigDone::Failed(e),
+            });
+        });
+        self.big.job = Some(BigJob { id, rx, progress });
+        self.status = "Cutting into pieces…".into();
+    }
+
+    fn poll_big(&mut self) {
+        let Some(job) = &self.big.job else { return };
+        let Ok(done) = job.rx.try_recv() else { return };
+        let id = job.id;
+        self.big.job = None;
+        let Some(o) = self.doc.find(id).cloned() else { return };
+        match done {
+            BigDone::Failed(e) => self.status = e,
+            BigDone::Cleaned(m, rep) => {
+                let (mm, size, off) = normalize_mesh(m);
+                if let Some(ob) = self.doc.find_mut(id) {
+                    ob.kind = Kind::Mesh(Arc::new(mm));
+                    ob.size = size;
+                    ob.pos = off;
+                    ob.rot = DVec3::ZERO;
+                }
+                self.status = format!("Tidied up: {} down to {} triangles.", group_digits(rep.tris_before), group_digits(rep.tris_after));
+                self.big.report = Some(rep);
+                self.big.plan = None;
+                self.touch();
+            }
+            BigDone::Cut(r, joint) => {
+                self.doc.objects.retain(|x| x.id != id);
+                // pieces keep their upright orientation: each one stands on a flat cut face
+                let mut items: Vec<(Object, DVec2)> = vec![];
+                let npieces = r.pieces.len();
+                for p in r.pieces {
+                    let (mm, size, _) = normalize_mesh(p.mesh);
+                    let nid = self.doc.alloc_id();
+                    let mut ob = Object::new(nid, &format!("Piece {}", p.number), Kind::Mesh(Arc::new(mm)), size);
+                    ob.color = o.color;
+                    items.push((ob, DVec2::new(size.x, size.y)));
+                }
+                let mut pins = 0;
+                if let crate::bigprint::Joint::Pins { d, depth } = joint {
+                    for _ in 0..r.joints {
+                        let nid = self.doc.alloc_id();
+                        let len = 2.0 * depth;
+                        let ob = Object::new(nid, "Joint pin", Kind::Shape(Shape::Cylinder { sides: 32, bevel: 0.4 }), DVec3::new(d, d, len));
+                        items.push((ob, DVec2::new(d, d)));
+                        pins += 1;
+                    }
+                }
+                let p = &self.doc.printer;
+                let spots = crate::bigprint::pack(&items.iter().map(|i| i.1).collect::<Vec<_>>(), DVec2::new(p.bed[0], p.bed[1]), 6.0);
+                let plates_needed = spots.iter().map(|s| s.0).max().unwrap_or(0) + 1;
+                let first_new = if plates_needed > 1 { Some(self.doc.plate_count()) } else { None };
+                for _ in 1..plates_needed {
+                    self.doc.add_plate();
+                }
+                let mut sel = vec![];
+                for ((mut ob, sz), (plate, x, y)) in items.into_iter().zip(spots) {
+                    ob.pos = DVec3::new(x + sz.x / 2.0, y + sz.y / 2.0, 0.0);
+                    if plate == 0 {
+                        sel.push(ob.id);
+                        self.doc.objects.push(ob);
+                    } else if let Some(fp) = first_new {
+                        let idx = fp + plate - 1;
+                        if self.doc.plates.len() <= idx {
+                            self.doc.plates.resize(idx + 1, vec![]);
+                        }
+                        self.doc.plates[idx].push(ob);
+                    }
+                }
+                self.selection = sel;
+                self.big.plan = None;
+                self.touch();
+                let jt = match joint {
+                    crate::bigprint::Joint::Pins { .. } => format!(", {pins} pins to print"),
+                    crate::bigprint::Joint::Magnets { d, thick } => format!(", needs {} magnets ({d:.0} × {thick:.0} mm)", r.joints * 2),
+                    crate::bigprint::Joint::None => String::new(),
+                };
+                let unl = if r.unlabelled > 0 { format!(" {} joining face(s) were too small for a number.", r.unlabelled) } else { String::new() };
+                self.status = format!("Cut into {npieces} pieces on {} plate{}{jt}.{unl}", plates_needed, if plates_needed == 1 { "" } else { "s" });
+            }
+        }
+    }
+
     fn apply_edges(&mut self, id: u64) {
         let Some(o) = self.doc.find(id).cloned() else { return };
         let mut wm = self.cache.world_mesh(&o);
@@ -4154,7 +4439,7 @@ impl App {
                     self.link_msg.clear();
                     ui.close();
                 }
-                if ui.button("Import STL / OBJ / 3MF…").clicked() {
+                if ui.button("Import STL / OBJ / PLY / 3MF…").clicked() {
                     self.import();
                     ui.close();
                 }
@@ -4868,7 +5153,7 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.shapes_library(ui);
             ui.add_space(4.0);
-            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Import STL / OBJ / 3MF…")).clicked() {
+            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Import STL / OBJ / PLY / 3MF…")).clicked() {
                 self.import();
             }
             ui.horizontal(|ui| {
@@ -5120,6 +5405,7 @@ impl App {
             }
             if self.tool == Tool::Select || !self.selection.is_empty() {
                 self.split_preview = None;
+                self.big.preview = None;
                 self.inspector(ui);
                 if let Some(id) = self.thread_apply.take() {
                     self.apply_thread(id);
@@ -5321,6 +5607,12 @@ impl App {
                 ui.label(RichText::new("Saves plastic and time on big solid parts. In Bambu Studio set the wall loops to cover the thickness you chose.").small().weak());
             });
             let wb = self.world_bounds(o.id);
+            let big_open = egui::CollapsingHeader::new("Big print — cut into pieces").id_salt("big_hdr").show(ui, |ui| {
+                self.big_print_section(ui, o.id, wb);
+            });
+            if big_open.body_returned.is_some() {
+                self.big.preview = Some(o.id);
+            }
             egui::CollapsingHeader::new("Add a thread").id_salt("thread_hdr").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.radio(self.thread_outside, "Screw thread").clicked() {
@@ -6166,6 +6458,34 @@ impl App {
                 let pts: Vec<Pos2> = cs.iter().filter_map(|c| self.camera.project(rect, *c)).collect();
                 if pts.len() == 4 {
                     painter.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(255, 150, 40, 50), Stroke::new(2.0, Color32::from_rgb(255, 150, 40))));
+                }
+            }
+        }
+        if let Some(id) = self.big.preview {
+            if self.doc.find(id).is_some() && self.big.plan.as_ref().map(|p| p.0 == id).unwrap_or(false) {
+                let b = self.world_bounds(id);
+                let plan = self.big.plan.as_ref().unwrap().1.clone();
+                let (lo, hi) = (b.min - DVec3::splat(3.0), b.max + DVec3::splat(3.0));
+                for a in 0..3 {
+                    let (u, v) = match a {
+                        0 => (1, 2),
+                        1 => (0, 2),
+                        _ => (0, 1),
+                    };
+                    for &at in &plan.cuts[a] {
+                        let mut cs = vec![];
+                        for (pu, pv) in [(lo[u], lo[v]), (hi[u], lo[v]), (hi[u], hi[v]), (lo[u], hi[v])] {
+                            let mut p = DVec3::ZERO;
+                            p[a] = at;
+                            p[u] = pu;
+                            p[v] = pv;
+                            cs.push(p);
+                        }
+                        let pts: Vec<Pos2> = cs.iter().filter_map(|c| self.camera.project(rect, *c)).collect();
+                        if pts.len() == 4 {
+                            painter.add(egui::Shape::convex_polygon(pts, Color32::from_rgba_unmultiplied(255, 150, 40, 40), Stroke::new(1.5, Color32::from_rgb(255, 150, 40))));
+                        }
+                    }
                 }
             }
         }
@@ -7375,6 +7695,10 @@ impl eframe::App for App {
             self.confirm_discard = Some(PendingAction::Close);
         }
         self.poll_check();
+        self.poll_big();
+        if self.big.job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
         if self.check_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -7517,6 +7841,56 @@ enum GhostSrc {
 /// Drag payload for a My Parts tile.
 #[derive(Clone, Copy)]
 struct MyPartDrag(usize);
+
+/// Settings and state of the Big print section.
+struct BigPrint {
+    scraps: bool,
+    fill: bool,
+    detail: usize,
+    base_mm: f64,
+    /// (object, cut plan, the object's bounds when planned)
+    plan: Option<(u64, crate::bigprint::Plan, Aabb)>,
+    joint: usize,
+    pin_d: f64,
+    pin_depth: f64,
+    mag_d: f64,
+    mag_t: f64,
+    labels: bool,
+    report: Option<crate::bigprint::CleanReport>,
+    job: Option<BigJob>,
+    /// object whose cut planes are drawn this frame
+    preview: Option<u64>,
+}
+
+impl Default for BigPrint {
+    fn default() -> Self {
+        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, report: None, job: None, preview: None }
+    }
+}
+
+struct BigJob {
+    id: u64,
+    rx: mpsc::Receiver<BigDone>,
+    progress: Arc<std::sync::Mutex<(usize, usize, String)>>,
+}
+
+enum BigDone {
+    Cleaned(Mesh, crate::bigprint::CleanReport),
+    Cut(crate::bigprint::CutResult, crate::bigprint::Joint),
+    Failed(String),
+}
+
+fn group_digits(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// What to do with a category once it's been made in the "New category" window.
 #[derive(Clone, PartialEq)]

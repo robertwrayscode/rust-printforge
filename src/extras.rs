@@ -172,7 +172,7 @@ fn cone(base: DVec3, dir: DVec3, len: f64, r0: f64, r1: f64) -> Mesh {
 }
 
 /// Text outlines `h` mm tall, centred on the origin; shrunk to fit `max_w` if given.
-fn text_outlines(text: &str, h: f64, max_w: f64) -> Vec<Vec<DVec2>> {
+pub(crate) fn text_outlines(text: &str, h: f64, max_w: f64) -> Vec<Vec<DVec2>> {
     let t = text.trim();
     if t.is_empty() {
         return vec![];

@@ -26,7 +26,7 @@ fn axis_vec(a: usize) -> DVec3 {
     [DVec3::X, DVec3::Y, DVec3::Z][a.min(2)]
 }
 
-fn inside(m: &Mesh, bvh: &Bvh, p: DVec3, dir: DVec3) -> bool {
+pub(crate) fn inside(m: &Mesh, bvh: &Bvh, p: DVec3, dir: DVec3) -> bool {
     let mut o = p;
     let mut n = 0;
     for _ in 0..64 {
@@ -41,7 +41,7 @@ fn inside(m: &Mesh, bvh: &Bvh, p: DVec3, dir: DVec3) -> bool {
     n % 2 == 1
 }
 
-fn dist_to_surface(m: &Mesh, bvh: &Bvh, p: DVec3, max: f64) -> f64 {
+pub(crate) fn dist_to_surface(m: &Mesh, bvh: &Bvh, p: DVec3, max: f64) -> f64 {
     let b = crate::mesh::Aabb { min: p - DVec3::splat(max), max: p + DVec3::splat(max) };
     let mut best = max;
     let mut found = vec![];

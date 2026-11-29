@@ -29,6 +29,7 @@ pub mod thumbs;
 pub mod theme;
 pub mod ribbon;
 pub mod supports;
+pub mod bigprint;
 pub mod settings;
 pub mod history;
 pub mod imaging;

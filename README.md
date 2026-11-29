@@ -77,6 +77,7 @@ own settings in the Inspector:
 - **Ready-to-print parts:** headphone hanger, coaster, drawer dividers, self-watering pot, key rack, 10-inch rack panels, tablet stand, cable tray, GT2 pulley, thumb knob, slide bolt, D6/D20 dice, holiday ornaments (round 3D baubles, 3D stars, slot-together trees, snowflakes, name ornaments), chess set, checkers, gyroscope, name plates, bin labels, Braille labels, and heads & animals.
 - **Print helpers:** auto-orient, line up / space out, intersect, hollow out, parts list, starter templates, import from a link, photo silhouettes, and live printer status on your network.
 - **My Parts:** save your own designs and reuse them from the Shapes panel, colours and settings included. Sort them into your own categories (e.g. Christmas), and add built-in parts to those categories too.
+- **Big print from scans:** import a scan (STL, OBJ, PLY), tidy it up, and cut it into numbered pieces that fit the H2C with pin holes or magnet pockets, spread across plates.
 - **Shapes library:** search, section shortcuts, a recently-used row, and sections that show one row until you open them.
 - **Quick makers:** name keychains, cookie cutters (draw or trace a picture), and round lithophane lamp shades.
 - **Multiple plates:** tabs above the view (+ Plate); move parts between plates; Export to Bambu sends every plate in one project.
