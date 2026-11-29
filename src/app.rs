@@ -376,6 +376,7 @@ pub struct App {
     thread_apply: Option<u64>,
     preview: Option<PreviewState>,
     xray_edges: HashMap<u64, Arc<Vec<(Vec3, Vec3)>>>,
+    support_cols: Option<(Vec<u64>, f64, Arc<Vec<crate::supports::Column>>)>,
     bands: Vec<(f64, u8)>,
     printable_report: Option<Vec<String>>,
     resize: Option<ResizeDrag>,
@@ -511,6 +512,7 @@ impl App {
             thread_apply: None,
             preview: None,
             xray_edges: HashMap::new(),
+            support_cols: None,
             bands: vec![(0.0, 0), (5.0, 2)],
             printable_report: None,
             resize: None,
@@ -2586,9 +2588,27 @@ impl App {
                 }
             }
         }
-        // overhang view: faces that need support
+        // overhang view: faces that need support, plus a rough preview of the support columns
         if self.show_overhangs {
             let lim = (90.0 - self.overhang_deg).to_radians().cos();
+            let keys: Vec<u64> = self.entries.iter().filter(|e| !e.hole).map(|e| e.key).collect();
+            let fresh = matches!(&self.support_cols, Some((k, d, _)) if *k == keys && *d == self.overhang_deg);
+            if !fresh {
+                for e in self.entries.iter_mut().filter(|e| !e.hole) {
+                    if e.bvh.is_none() {
+                        e.bvh = Some(Arc::new(Bvh::build(&e.mesh)));
+                    }
+                }
+                let parts: Vec<(&crate::mesh::Mesh, &Bvh)> = self.entries.iter().filter(|e| !e.hole).map(|e| (&e.mesh, e.bvh.as_deref().unwrap())).collect();
+                let cols = crate::supports::columns(&parts, lim);
+                self.support_cols = Some((keys, self.overhang_deg, Arc::new(cols)));
+            }
+            if let Some((_, _, cols)) = &self.support_cols {
+                for c in cols.iter() {
+                    let col = if c.on_part { [1.0, 0.38, 0.38, 0.5] } else { [1.0, 0.66, 0.35, 0.38] };
+                    support_column(&mut holes, c.top.as_vec3(), c.bottom.as_vec3(), col);
+                }
+            }
             for e in self.entries.iter().filter(|e| !e.hole) {
                 let minz = e.mesh.bounds().min.z;
                 for t in 0..e.mesh.tris.len() {
@@ -4329,7 +4349,7 @@ impl App {
                     if tile(ui, Icon::Wand, "Make printable", false, true).on_hover_text("Turn parts onto their best face, put everything on the plate, spread parts out, then check").clicked() {
                         self.make_printable();
                     }
-                    if tile(ui, Icon::Overhangs, "Overhangs", self.show_overhangs, true).on_hover_text("Show faces that will need support (orange)").clicked() {
+                    if tile(ui, Icon::Overhangs, "Overhangs", self.show_overhangs, true).on_hover_text("Show faces that need support (orange) and roughly where the slicer will put supports. Bambu Studio builds the real ones when it slices.").clicked() {
                         self.show_overhangs = !self.show_overhangs;
                         self.geometry_dirty = true;
                     }
@@ -4429,7 +4449,7 @@ impl App {
             }
             ui.add_space(4.0);
             ui.label(RichText::new("BASIC SHAPES").size(10.5).strong().color(crate::theme::header()));
-            for cat in ["Basic shapes", "Heads & animals", "Quick makers", "Fun", "Signs & labels", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
+            for cat in ["Basic shapes", "Heads & animals", "Quick makers", "Holiday", "Fun", "Signs & labels", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
             if cat != "Basic shapes" {
                 ui.add_space(4.0);
                 ui.label(RichText::new(cat.to_uppercase()).size(10.5).strong().color(crate::theme::header()));
@@ -5883,6 +5903,22 @@ impl App {
             self.fit_view(false);
         }
         self.draw_tool_overlays(&painter, rect);
+        if self.show_overhangs && !self.doc.objects.is_empty() {
+            let (n, on_part) = self.support_cols.as_ref().map(|(_, _, c)| (c.len(), c.iter().filter(|c| c.on_part).count())).unwrap_or((0, 0));
+            let msg = if n == 0 {
+                "No supports needed".to_string()
+            } else if on_part == 0 {
+                format!("Supports needed — about {n} support points, all standing on the plate")
+            } else {
+                format!("Supports needed — about {n} support points; {on_part} stand on the part (red) and may leave marks")
+            };
+            let pos = rect.center_bottom() + Vec2::new(0.0, -18.0);
+            let galley = painter.layout_no_wrap(msg.clone(), egui::FontId::proportional(13.0), egui::Color32::WHITE);
+            let bg = Rect::from_center_size(pos, galley.size() + Vec2::new(20.0, 10.0));
+            painter.rect_filled(bg, 8.0, egui::Color32::from_black_alpha(170));
+            let fg = if n == 0 { crate::theme::export_green() } else { egui::Color32::from_rgb(0xFF, 0xB0, 0x70) };
+            painter.text(pos, egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(13.0), fg);
+        }
         if self.doc.objects.is_empty() && self.ghost.is_none() {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Click or drag a shape from the left to begin", egui::FontId::proportional(20.0), crate::theme::hint());
         }
@@ -7115,4 +7151,21 @@ struct PartRow {
     grams: f64,
     time_s: f64,
     count: usize,
+}
+
+/// A thin tapered post (narrow where it touches the overhang, wider at the foot), like one
+/// branch of a tree support.
+fn support_column(b: &mut Batch, top: Vec3, bottom: Vec3, col: [f32; 4]) {
+    let (rt, rb) = (0.35f32, 0.9f32);
+    let corners = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    for i in 0..4 {
+        let (ax, ay) = corners[i];
+        let (bx, by) = corners[(i + 1) % 4];
+        let t0 = top + Vec3::new(ax * rt, ay * rt, 0.0);
+        let t1 = top + Vec3::new(bx * rt, by * rt, 0.0);
+        let b0 = bottom + Vec3::new(ax * rb, ay * rb, 0.0);
+        let b1 = bottom + Vec3::new(bx * rb, by * rb, 0.0);
+        b.tri(b0, b1, t1, col);
+        b.tri(b0, t1, t0, col);
+    }
 }

@@ -69,7 +69,12 @@ pub const EXTRAS: &[Extra] = &[
     // ---- fun
     Extra { key: "d6", name: "Dice (D6)", category: "Fun", params: &[num("size (mm)", 12.0, 30.0, 16.0)], text: None, help: "Rounded die with sunk pips; opposite sides add up to 7. Paint the pips or leave them plain." },
     Extra { key: "d20", name: "Dice (D20)", category: "Fun", params: &[num("size (mm)", 16.0, 35.0, 22.0)], text: None, help: "Numbers sunk into every face; opposite faces add up to 21. 6. and 9. have a dot so you can tell them apart." },
-    Extra { key: "ornament", name: "Ornament", category: "Fun", params: &[choice("shape", &["Bauble", "Star", "Tree", "Disc"], 0.0), num("size (mm)", 40.0, 100.0, 65.0), colour("text colour", 2.0)], text: Some("Robert"), help: "Flat holiday ornament with a hanging loop. The name is raised in a second colour." },
+    Extra { key: "ornament", name: "Ornament", category: "Holiday", params: &[choice("shape", &["Bauble", "Star", "Tree", "Disc"], 0.0), num("size (mm)", 40.0, 100.0, 65.0), colour("text colour", 2.0)], text: Some("Robert"), help: "Flat holiday ornament with a hanging loop. The name is raised in a second colour." },
+    // ---- holiday
+    Extra { key: "ornament_3d", name: "Round ornament", category: "Holiday", params: &[choice("shape", &["Ball", "Teardrop", "Onion dome", "Finial"], 0.0), choice("surface", &["Smooth", "Ribbed", "Twisted star", "Faceted gem"], 0.0), num("width (mm)", 40.0, 110.0, 70.0), choice("bands", &["None", "One stripe", "Three stripes"], 1.0), colour("band colour", 0.0), colour("cap colour", 4.0)], text: None, help: "A full 3D ornament made as two halves that print flat with no supports. Push short pieces of filament into the two little holes as pins, then glue the halves together." },
+    Extra { key: "star_3d", name: "3D star", category: "Holiday", params: &[int("points", 4.0, 8.0, 5.0), num("width (mm)", 40.0, 120.0, 70.0), num("thickness (mm)", 8.0, 30.0, 16.0), colour("loop colour", 4.0)], text: None, help: "A puffy, faceted star in two halves that print flat with no supports. Use filament pieces as pins and glue the halves together." },
+    Extra { key: "tree_3d", name: "Slot-together tree", category: "Holiday", params: &[num("height (mm)", 50.0, 140.0, 80.0), num("thickness (mm)", 2.0, 4.0, 3.0), num("slot gap (mm)", 0.1, 0.5, 0.2)], text: None, help: "Two flat trees that slide together into a 3D tree. Print flat; no glue needed. If the fit is too tight, raise the slot gap." },
+    Extra { key: "snowflake", name: "Snowflake", category: "Holiday", params: &[choice("style", &["Classic", "Fern", "Crystal"], 0.0), num("width (mm)", 40.0, 120.0, 70.0), num("thickness (mm)", 2.0, 5.0, 3.0)], text: None, help: "Six-armed snowflake with a hanging loop. Prints flat." },
     Extra { key: "chess", name: "Chess piece", category: "Fun", params: &[choice("piece", &["Pawn", "Rook", "Knight", "Bishop", "Queen", "King"], 0.0), num("king height (mm)", 40.0, 120.0, 70.0)], text: None, help: "All pieces share one scale: set the king height and every piece matches." },
     Extra { key: "checker", name: "Checker", category: "Fun", params: &[num("diameter (mm)", 20.0, 45.0, 30.0), choice("style", &["Plain", "King"], 0.0)], text: None, help: "Stackable checkers piece with a ridged edge." },
     Extra { key: "gyroscope", name: "Gyroscope spinner", category: "Moving parts", params: &[num("diameter (mm)", 40.0, 90.0, 60.0), int("rings", 3.0, 6.0, 4.0)], text: None, help: "Prints in place: nested rings on cone pins that spin on different axes. Flick the inner rings after printing to free them." },
@@ -113,6 +118,10 @@ pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
         "d6" => d6(v[0]),
         "d20" => d20(v[0]),
         "ornament" => ornament(v[0] as usize, v[1], v[2] as u8, text),
+        "ornament_3d" => ornament_3d(v[0] as usize, v[1] as usize, v[2], v[3] as usize, v[4] as u8, v[5] as u8),
+        "star_3d" => star_3d(v[0] as usize, v[1], v[2], v[3] as u8),
+        "tree_3d" => tree_3d(v[0], v[1], v[2]),
+        "snowflake" => snowflake(v[0] as usize, v[1], v[2]),
         "chess" => chess(v[0] as usize, v[1]),
         "checker" => checker(v[0], v[1] > 0.5),
         "gyroscope" => gyroscope(v[0], v[1] as usize),
@@ -637,6 +646,282 @@ fn ornament(shape: usize, size: f64, col: u8, text: &str) -> Mesh {
     if txt.tris.is_empty() { body } else { union(vec![body, coloured(txt, col)]) }
 }
 
+// ------------------------------------------------------------------ holiday
+
+/// Split a closed solid at z = 0 into two halves that each print flat-face-down, with
+/// two holes for filament pins (1.75 mm) to line them up, laid side by side along X.
+/// The hanging direction (+Y) is kept on both halves.
+fn print_halves(parts: Vec<Mesh>, pins: &[(f64, f64)]) -> Mesh {
+    let mut b = crate::mesh::Aabb::empty();
+    for p in &parts {
+        b = b.union(&p.bounds());
+    }
+    let (lo, hi) = (b.min - DVec3::splat(5.0), b.max + DVec3::splat(5.0));
+    let below = cube(DVec3::new(lo.x, lo.y, lo.z), DVec3::new(hi.x, hi.y, 0.0));
+    let above = cube(DVec3::new(lo.x, lo.y, 0.0), DVec3::new(hi.x, hi.y, hi.z));
+    // cut each part on its own (cutting a merged multi-colour body can trip up the CSG)
+    let mut tops = vec![];
+    let mut bots = vec![];
+    for p in parts {
+        tops.push(cut(p.clone(), vec![below.clone()]));
+        bots.push(cut(p, vec![above.clone()]));
+    }
+    let holes: Vec<Mesh> = pins.iter().map(|&(x, y)| cyl_z(x, y, 0.95, -4.0, 4.0, 16)).collect();
+    let mut top = union(tops.into_iter().filter(|m| !m.tris.is_empty()).collect());
+    let mut bot = union(bots.into_iter().filter(|m| !m.tris.is_empty()).collect());
+    if !holes.is_empty() {
+        top = cut(top, holes.clone());
+        bot = cut(bot, holes);
+    }
+    let bot = xform(bot, DQuat::from_rotation_y(PI), DVec3::ZERO);
+    let (bt, bb) = (top.bounds(), bot.bounds());
+    let gap = 6.0;
+    let top = moved(top, DVec3::new(-bt.max.x - gap / 2.0, 0.0, 0.0));
+    let bot = moved(bot, DVec3::new(-bb.min.x + gap / 2.0, 0.0, 0.0));
+    union(vec![top, bot])
+}
+
+/// A body of revolution with a shaped cross-section: `prof(t)` is the radius at height
+/// t ∈ [0, 1] (0 at both ends), `cross(angle, t)` scales it round the outside.
+fn loft(height: f64, rings: usize, sides: usize, prof: &dyn Fn(f64) -> f64, cross: &dyn Fn(f64, f64) -> f64) -> Mesh {
+    let mut m = Mesh::new();
+    let bottom = m.add_vert(DVec3::ZERO);
+    let mut rows = vec![];
+    for k in 1..rings {
+        let t = k as f64 / rings as f64;
+        let row: Vec<u32> = (0..sides)
+            .map(|j| {
+                let a = TAU * j as f64 / sides as f64;
+                let r = prof(t) * cross(a, t);
+                m.add_vert(DVec3::new(r * a.cos(), r * a.sin(), t * height))
+            })
+            .collect();
+        rows.push(row);
+    }
+    let top = m.add_vert(DVec3::new(0.0, 0.0, height));
+    for j in 0..sides {
+        let j1 = (j + 1) % sides;
+        m.add_tri(bottom, rows[0][j1], rows[0][j]);
+        let last = &rows[rows.len() - 1];
+        m.add_tri(top, last[j], last[j1]);
+    }
+    for k in 0..rows.len() - 1 {
+        for j in 0..sides {
+            let j1 = (j + 1) % sides;
+            let (a, b, c, d) = (rows[k][j], rows[k][j1], rows[k + 1][j1], rows[k + 1][j]);
+            m.add_quad(a, b, c, d);
+        }
+    }
+    solid(m)
+}
+
+/// A slice of a lofted body between heights t0 and t1, closed with flat caps.
+fn loft_band(height: f64, t0: f64, t1: f64, steps: usize, sides: usize, prof: &dyn Fn(f64) -> f64, cross: &dyn Fn(f64, f64) -> f64) -> Mesh {
+    let mut m = Mesh::new();
+    let c0 = m.add_vert(DVec3::new(0.0, 0.0, t0 * height));
+    let rows: Vec<Vec<u32>> = (0..=steps)
+        .map(|k| {
+            let t = t0 + (t1 - t0) * k as f64 / steps as f64;
+            (0..sides)
+                .map(|j| {
+                    let a = TAU * j as f64 / sides as f64;
+                    let r = prof(t) * cross(a, t);
+                    m.add_vert(DVec3::new(r * a.cos(), r * a.sin(), t * height))
+                })
+                .collect()
+        })
+        .collect();
+    let c1 = m.add_vert(DVec3::new(0.0, 0.0, t1 * height));
+    for j in 0..sides {
+        let j1 = (j + 1) % sides;
+        m.add_tri(c0, rows[0][j1], rows[0][j]);
+        m.add_tri(c1, rows[steps][j], rows[steps][j1]);
+        for k in 0..steps {
+            m.add_quad(rows[k][j], rows[k][j1], rows[k + 1][j1], rows[k + 1][j]);
+        }
+    }
+    solid(m)
+}
+
+fn ornament_3d(shape: usize, surface: usize, width: f64, bands: usize, band_col: u8, cap_col: u8) -> Mesh {
+    let r = width / 2.0;
+    // radius along the height, before scaling to the wanted width
+    let raw = move |t: f64| -> f64 {
+        let s = (PI * t).sin().max(0.0);
+        let round = 2.0 * (t * (1.0 - t)).max(0.0).sqrt();
+        match shape {
+            1 => round * (1.0 - t).max(0.0).powf(0.45),
+            2 => s * (1.0 - t).max(0.0).powf(1.25),
+            3 => (PI * t.powf(1.8)).sin().max(0.0),
+            _ => round,
+        }
+    };
+    let peak = (0..=400).map(|i| raw(i as f64 / 400.0)).fold(0.0, f64::max);
+    let height = match shape {
+        1 => 2.3 * r,
+        2 => 2.4 * r,
+        3 => 3.2 * r,
+        _ => 2.0 * r,
+    };
+    let prof = move |t: f64| raw(t) / peak * r;
+    let (rings, sides) = if surface == 3 { (8, 8) } else { (72, 96) };
+    let cross = move |a: f64, t: f64| -> f64 {
+        match surface {
+            1 => 1.0 - 0.06 * (0.5 - 0.5 * (12.0 * a).cos()),
+            2 => {
+                let ph = 6.0 * (a + t * PI * 0.5);
+                let tri = (ph / TAU).fract() * 2.0 - 1.0; // -1..1 saw
+                1.0 - 0.2 * tri.abs()
+            }
+            _ => 1.0,
+        }
+    };
+    let body = loft(height, rings, sides, &prof, &cross);
+    let mut parts = vec![body];
+    // raised bands in a second colour
+    let band_ts: &[f64] = match bands {
+        1 => &[0.5],
+        2 => &[0.3, 0.5, 0.7],
+        _ => &[],
+    };
+    if !band_ts.is_empty() {
+        let fat = |t: f64| prof(t) + 0.6;
+        let bw = (r * 0.09).max(2.5);
+        // bands sit around the widest part of the shape
+        let peak_t = (0..=400).map(|i| i as f64 / 400.0).fold((0.0, 0.0), |(bt, bv), t| if raw(t) > bv { (t, raw(t)) } else { (bt, bv) }).0;
+        for &bt in band_ts {
+            let t = peak_t + (bt - 0.5) * 0.7;
+            let half = bw / 2.0 / height;
+            let band = loft_band(height, (t - half).max(0.02), (t + half).min(0.98), 4, sides, &fat, &cross);
+            parts.push(coloured(band, band_col));
+        }
+    }
+    // cap and hanging loop
+    let cap_r = (r * 0.2).max(4.5);
+    let cap_h = cap_r * 0.9;
+    let z_top = height;
+    let cap = union(vec![
+        cyl_z(0.0, 0.0, cap_r, z_top - cap_h * 0.6, z_top + cap_h * 0.4, 48),
+        cyl_z(0.0, 0.0, cap_r + 0.8, z_top - cap_h * 0.6, z_top - cap_h * 0.6 + 1.2, 48),
+    ]);
+    let ring_y = z_top + cap_h * 0.4 + 3.4;
+    // the loop lies flat across the split so each half gets half its thickness
+    let ring = xz_extrude(vec![circle(5.0, 40).iter().map(|p| *p + DVec2::new(0.0, ring_y)).collect()], 3.0);
+    let ring = cut(ring, vec![cyl_y(0.0, ring_y, 2.6, -3.0, 3.0, 32)]);
+    parts.push(coloured(union(vec![cap, ring]), cap_col));
+    // the body doesn't need to be merged with the bands and cap before splitting
+    // stand it up so it hangs along +Y, centred, then split down the middle
+    let parts: Vec<Mesh> = parts.into_iter().map(|p| xform(p, DQuat::from_rotation_x(-PI / 2.0), DVec3::new(0.0, -height / 2.0, 0.0))).collect();
+    let mid_y = (0..=400).map(|i| i as f64 / 400.0).fold((0.0, 0.0), |(bt, bv), t| if raw(t) > bv { (t, raw(t)) } else { (bt, bv) }).0 * height - height / 2.0;
+    let pin = r * 0.38;
+    print_halves(parts, &[(-pin, mid_y), (pin, mid_y)])
+}
+
+fn star_outline(points: usize, r: f64, inner: f64) -> Vec<DVec2> {
+    (0..points * 2)
+        .map(|i| {
+            let a = PI / 2.0 + PI * i as f64 / points as f64;
+            DVec2::from_angle(a) * if i % 2 == 0 { r } else { r * inner }
+        })
+        .collect()
+}
+
+fn star_3d(points: usize, width: f64, thick: f64, loop_col: u8) -> Mesh {
+    let r = width / 2.0;
+    let outline = star_outline(points, r, 0.45);
+    let h = thick / 2.0;
+    let mut m = Mesh::new();
+    let ring: Vec<u32> = outline.iter().map(|p| m.add_vert(DVec3::new(p.x, p.y, 0.0))).collect();
+    let up = m.add_vert(DVec3::new(0.0, 0.0, h));
+    let dn = m.add_vert(DVec3::new(0.0, 0.0, -h));
+    let n = ring.len();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        m.add_tri(ring[i], ring[j], up);
+        m.add_tri(ring[j], ring[i], dn);
+    }
+    let star = solid(m);
+    // loop on the top point, thin enough to split into two printable halves
+    let lt = 3.0f64.min(thick * 0.5);
+    let ly = r + 3.0;
+    let lp = prism2d(circle(4.5, 36).iter().map(|p| *p + DVec2::new(0.0, ly)).collect(), -lt / 2.0, lt / 2.0);
+    let lp = cut(lp, vec![cyl_z(0.0, ly, 2.3, -5.0, 5.0, 24)]);
+    let pin = r * 0.16;
+    print_halves(vec![star, coloured(lp, loop_col)], &[(-pin, 0.0), (pin, 0.0)])
+}
+
+fn tree_outline(h: f64) -> Vec<DVec2> {
+    let w = h * 0.38;
+    let pts = [
+        (0.0, 1.0), (0.55, 0.68), (0.3, 0.68), (0.78, 0.38), (0.45, 0.38), (1.0, 0.1), (0.14, 0.1), (0.14, 0.0),
+        (-0.14, 0.0), (-0.14, 0.1), (-1.0, 0.1), (-0.45, 0.38), (-0.78, 0.38), (-0.3, 0.68), (-0.55, 0.68),
+    ];
+    pts.iter().map(|&(x, y)| DVec2::new(x * w, y * h)).collect()
+}
+
+fn tree_3d(height: f64, thick: f64, gap: f64) -> Mesh {
+    let o = tree_outline(height);
+    let sw = thick + gap;
+    let mid = height * 0.5;
+    // piece A: slot from the top down to the middle (pronged top)
+    let a = prism2d(o.clone(), 0.0, thick);
+    let a = cut(a, vec![cube(DVec3::new(-sw / 2.0, mid, -1.0), DVec3::new(sw / 2.0, height + 1.0, thick + 1.0))]);
+    // piece B: slot from the bottom up to the middle, and the hanging loop on top
+    let b = prism2d(o, 0.0, thick);
+    let ly = height + 3.0;
+    let tab = prism2d(circle(4.0, 32).iter().map(|p| *p + DVec2::new(0.0, ly)).collect(), 0.0, thick);
+    let b = cut(union(vec![b, tab]), vec![
+        cube(DVec3::new(-sw / 2.0, -1.0, -1.0), DVec3::new(sw / 2.0, mid, thick + 1.0)),
+        cyl_z(0.0, ly, 2.0, -1.0, thick + 1.0, 24),
+    ]);
+    let w = height * 0.38;
+    union(vec![moved(a, DVec3::new(-w - 3.0, 0.0, 0.0)), moved(b, DVec3::new(w + 3.0, 0.0, 0.0))])
+}
+
+fn bar(p: DVec2, q: DVec2, w: f64) -> Vec<DVec2> {
+    let d = (q - p).normalize_or_zero();
+    let n = DVec2::new(-d.y, d.x) * (w / 2.0);
+    vec![p - n, q - n, q + n, p + n]
+}
+
+fn snowflake(style: usize, width: f64, thick: f64) -> Mesh {
+    let r = width / 2.0;
+    let w = (r * 0.09).max(2.2);
+    let mut pieces = vec![prism2d(hexagon(r * 0.42), 0.0, thick)];
+    // one arm drawn pointing along +Y, then copied round six times
+    let mut arm: Vec<Vec<DVec2>> = vec![bar(DVec2::ZERO, DVec2::new(0.0, r * 0.92), w)];
+    let branch = |at: f64, len: f64, ang: f64| -> Vec<Vec<DVec2>> {
+        let p = DVec2::new(0.0, at * r);
+        let d1 = DVec2::from_angle(PI / 2.0 - ang);
+        let d2 = DVec2::from_angle(PI / 2.0 + ang);
+        vec![bar(p, p + d1 * len * r, w * 0.85), bar(p, p + d2 * len * r, w * 0.85)]
+    };
+    match style {
+        1 => {
+            for (at, len) in [(0.35, 0.2), (0.5, 0.26), (0.65, 0.22), (0.8, 0.15)] {
+                arm.extend(branch(at, len, PI / 4.0));
+            }
+        }
+        2 => {
+            arm.extend(branch(0.45, 0.3, PI / 3.0));
+            arm.push(hexagon(w * 2.6).iter().map(|p| *p + DVec2::new(0.0, r * 0.75)).collect());
+        }
+        _ => {
+            arm.extend(branch(0.45, 0.28, PI / 3.0));
+            arm.extend(branch(0.72, 0.18, PI / 3.0));
+        }
+    }
+    for k in 0..6 {
+        let rot = DVec2::from_angle(TAU * k as f64 / 6.0);
+        for pg in &arm {
+            pieces.push(prism2d(pg.iter().map(|p| rot.rotate(*p)).collect(), 0.0, thick));
+        }
+    }
+    let ly = r * 0.92 + 3.0;
+    pieces.push(prism2d(circle(4.0, 32).iter().map(|p| *p + DVec2::new(0.0, ly)).collect(), 0.0, thick));
+    cut(union(pieces), vec![cyl_z(0.0, ly, 2.0, -1.0, thick + 1.0, 24)])
+}
+
 fn chess(piece: usize, king_h: f64) -> Mesh {
     let k = king_h;
     let rb = 0.2 * k;
@@ -958,5 +1243,22 @@ mod tests {
         assert_eq!(c.len(), 3);
         assert_eq!(c[1], &[3, 4, 5, 6]);
         assert_eq!(c[2], &[1]);
+    }
+}
+
+#[cfg(test)]
+mod holiday_tests {
+    #[test]
+    fn round_ornament_splits_into_two_low_halves() {
+        for shape in 0..4 {
+            for bands in [0.0, 2.0] {
+                let m = super::build("ornament_3d", &[shape as f64, 0.0, 70.0, bands], "").unwrap();
+                let b = m.bounds();
+                assert!(b.size().z < 40.0, "shape {shape} bands {bands}: halves are {} tall", b.size().z);
+                assert!(crate::tools::is_closed(&m), "shape {shape} not closed");
+            }
+        }
+        let s = super::build("star_3d", &[], "").unwrap();
+        assert!(s.bounds().size().z < 9.0, "{:?}", s.bounds());
     }
 }

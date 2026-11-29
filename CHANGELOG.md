@@ -2,6 +2,19 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.16.0 — 2026-11-28
+- **Support preview**: the Overhangs view now draws faint columns where the slicer will
+  roughly put supports, and says how many there are. Red columns stand on the part itself and
+  may leave marks; orange ones stand on the plate. (Bambu Studio still builds the real ones.)
+- **New Holiday section** in the library:
+  - **Round ornament**: ball, teardrop, onion dome or finial; smooth, ribbed, twisted-star or
+    faceted-gem surface; raised stripes and a cap + loop in their own colours. Made as two
+    halves that print flat with no supports; push filament pieces into the pin holes and glue.
+  - **3D star**: a puffy faceted star in two flat-printing halves, 4–8 points.
+  - **Slot-together tree**: two flat trees that slide into a 3D tree, adjustable slot gap.
+  - **Snowflake**: three six-armed styles with a hanging loop.
+  - The flat name ornament moved here too.
+
 ## 1.15.0 — 2026-11-28
 - **New-look toolbar ribbon**: every tool has its own icon with the name underneath, in
   labelled groups — Tools, Shape, Arrange, Check & view. The current tool is highlighted,
