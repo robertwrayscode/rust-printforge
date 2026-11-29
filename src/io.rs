@@ -496,6 +496,8 @@ pub fn write_obj(path: &Path, doc: &Document, objs: &[ExportObject]) -> Res<()> 
 pub struct Imported {
     pub name: String,
     pub mesh: Mesh,
+    /// colour from a colour scan (texture or vertex colours), indexed like `mesh` before welding
+    pub scan: Option<crate::scancolor::Source>,
 }
 
 pub struct ImportResult {
@@ -506,6 +508,12 @@ pub struct ImportResult {
 /// PLY meshes (ASCII or binary), as 3D scanners like Revopoint's export them.
 /// Only positions and faces are read; polygons are split into triangles.
 pub fn read_ply(data: &[u8]) -> Res<Mesh> {
+    read_ply_full(data, None).map(|r| r.0)
+}
+
+/// PLY with any colour it carries: vertex colours, face colours, or texture coordinates
+/// plus a texture image named in a "comment TextureFile" line (looked for in `dir`).
+pub fn read_ply_full(data: &[u8], dir: Option<&Path>) -> Res<(Mesh, crate::scancolor::Source)> {
     // header
     let end = data.windows(10).position(|w| w == b"end_header").ok_or("Not a PLY file (no header)")?;
     let mut body = end + 10;
@@ -527,8 +535,12 @@ pub fn read_ply(data: &[u8]) -> Res<Mesh> {
     }
     let mut format = String::new();
     let mut elems: Vec<Elem> = vec![];
+    let mut texture_file: Option<String> = None;
     for line in header.lines() {
         let w: Vec<&str> = line.split_whitespace().collect();
+        if (w.first() == Some(&"comment") || w.first() == Some(&"obj_info")) && w.get(1).map(|x| x.eq_ignore_ascii_case("texturefile")).unwrap_or(false) {
+            texture_file = Some(w[2..].join(" "));
+        }
         match w.first().copied() {
             Some("format") => format = w.get(1).unwrap_or(&"").to_string(),
             Some("element") if w.len() >= 3 => elems.push(Elem { name: w[1].to_string(), count: w[2].parse().map_err(|_| "Bad PLY element count")?, props: vec![] }),
@@ -581,10 +593,16 @@ pub fn read_ply(data: &[u8]) -> Res<Mesh> {
         })
     };
     let mut faces = 0usize;
+    let mut vrgb: Vec<[f32; 3]> = vec![];
+    let mut has_vrgb = false;
+    let mut src = crate::scancolor::Source::default();
+    let scale_of = |t: &str| -> f32 { if t.starts_with("float") || t == "double" { 1.0 } else if t.contains("short") || t.contains("16") { 1.0 / 65535.0 } else { 1.0 / 255.0 } };
     for e in &elems {
         for _ in 0..e.count {
             let mut p = DVec3::ZERO;
             let mut poly: Vec<u32> = vec![];
+            let mut rgb = [f32::NAN; 3];
+            let mut tex: Vec<f64> = vec![];
             for pr in &e.props {
                 if let Some((ct, it)) = &pr.list {
                     let n = if ascii { words.next().and_then(|w| w.parse::<f64>().ok()).ok_or("Bad PLY list")? } else { read_bin(ct, &mut pos)? } as usize;
@@ -594,27 +612,37 @@ pub fn read_ply(data: &[u8]) -> Res<Mesh> {
                     }
                     if e.name == "face" && (pr.name == "vertex_indices" || pr.name == "vertex_index") {
                         poly = vals.into_iter().map(|v| v as u32).collect();
+                    } else if e.name == "face" && pr.name == "texcoord" {
+                        tex = vals;
                     }
                 } else {
                     let v = if ascii { words.next().and_then(|w| w.parse::<f64>().ok()).ok_or("Bad PLY value")? } else { read_bin(&pr.ty, &mut pos)? };
-                    if e.name == "vertex" {
-                        match pr.name.as_str() {
-                            "x" => p.x = v,
-                            "y" => p.y = v,
-                            "z" => p.z = v,
-                            _ => {}
-                        }
+                    match pr.name.as_str() {
+                        "x" if e.name == "vertex" => p.x = v,
+                        "y" if e.name == "vertex" => p.y = v,
+                        "z" if e.name == "vertex" => p.z = v,
+                        "red" | "r" | "diffuse_red" => rgb[0] = v as f32 * scale_of(&pr.ty),
+                        "green" | "g" | "diffuse_green" => rgb[1] = v as f32 * scale_of(&pr.ty),
+                        "blue" | "b" | "diffuse_blue" => rgb[2] = v as f32 * scale_of(&pr.ty),
+                        _ => {}
                     }
                 }
             }
             if e.name == "vertex" {
                 m.add_vert(p);
+                let ok = rgb.iter().all(|c| !c.is_nan());
+                has_vrgb |= ok;
+                vrgb.push(if ok { rgb } else { [0.8, 0.8, 0.8] });
             } else if e.name == "face" && poly.len() >= 3 {
                 faces += 1;
+                let frgb = if rgb.iter().all(|c| !c.is_nan()) { Some(rgb) } else { None };
+                let uv = |k: usize| glam::DVec2::new(tex.get(2 * k).copied().unwrap_or(0.0), tex.get(2 * k + 1).copied().unwrap_or(0.0));
                 for k in 1..poly.len() - 1 {
                     let (a, b, c) = (poly[0], poly[k], poly[k + 1]);
                     if (a as usize) < m.verts.len() && (b as usize) < m.verts.len() && (c as usize) < m.verts.len() {
                         m.add_tri(a, b, c);
+                        src.tri_rgb.push(frgb);
+                        src.tri_uv.push(if tex.len() >= 2 * poly.len() { Some((0, [uv(0), uv(k), uv(k + 1)])) } else { None });
                     }
                 }
             }
@@ -623,7 +651,16 @@ pub fn read_ply(data: &[u8]) -> Res<Mesh> {
     if faces == 0 {
         return Err("This PLY is a point cloud with no surface. In Revo Scan, mesh the scan first and export the mesh (the …_mesh.ply file, or STL).".into());
     }
-    Ok(m)
+    if has_vrgb {
+        src.vert_rgb = Some(vrgb);
+    }
+    if src.tri_uv.iter().any(|u| u.is_some()) {
+        match texture_file.as_ref().and_then(|f| dir.map(|d| d.join(f))).and_then(|p| image::open(p).ok()) {
+            Some(img) => src.images.push(img.to_rgb8()),
+            None => src.tri_uv.iter_mut().for_each(|u| *u = None),
+        }
+    }
+    Ok((m, src))
 }
 
 pub fn read_stl(data: &[u8]) -> Res<Mesh> {
@@ -675,6 +712,8 @@ pub fn read_stl(data: &[u8]) -> Res<Mesh> {
 pub fn read_obj(path: &Path) -> Res<ImportResult> {
     let text = std::fs::read_to_string(path).map_err(err)?;
     let mut mtl_colors: HashMap<String, [u8; 3]> = HashMap::new();
+    let mut mtl_tex: HashMap<String, usize> = HashMap::new();
+    let mut scan = crate::scancolor::Source::default();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("mtllib ") {
             if let Ok(mt) = std::fs::read_to_string(path.with_file_name(rest.trim())) {
@@ -683,6 +722,14 @@ pub fn read_obj(path: &Path) -> Res<ImportResult> {
                     let p: Vec<&str> = l.split_whitespace().collect();
                     match p.as_slice() {
                         ["newmtl", name, ..] => cur = name.to_string(),
+                        ["map_Kd", ..] => {
+                            // the file name is the last word (options like -s may come first)
+                            let f = p[p.len() - 1];
+                            if let Ok(img) = image::open(path.with_file_name(f)) {
+                                scan.images.push(img.to_rgb8());
+                                mtl_tex.insert(cur.clone(), scan.images.len() - 1);
+                            }
+                        }
                         ["Kd", r, g, b, ..] => {
                             let c = |x: &str| (x.parse::<f64>().unwrap_or(0.8).clamp(0.0, 1.0) * 255.0).round() as u8;
                             mtl_colors.insert(cur.clone(), [c(r), c(g), c(b)]);
@@ -696,14 +743,32 @@ pub fn read_obj(path: &Path) -> Res<ImportResult> {
     let mut m = Mesh::new();
     let mut colors: Vec<[u8; 3]> = Vec::new();
     let mut cur = NO_COLOR;
+    let mut cur_tex: Option<usize> = None;
+    let mut cur_kd: Option<[f32; 3]> = None;
+    let mut vts: Vec<glam::DVec2> = vec![];
+    let mut vrgb: Vec<[f32; 3]> = vec![];
+    let mut has_vrgb = false;
     for line in text.lines() {
         let p: Vec<&str> = line.split_whitespace().collect();
         match p.first().copied() {
             Some("v") if p.len() >= 4 => {
                 let f = |i: usize| p[i].parse::<f64>().unwrap_or(0.0);
                 m.add_vert(DVec3::new(f(1), f(2), f(3)));
+                // some scanners put a colour after the position: v x y z r g b
+                if p.len() >= 7 {
+                    has_vrgb = true;
+                    vrgb.push([f(4) as f32, f(5) as f32, f(6) as f32]);
+                } else {
+                    vrgb.push([0.8, 0.8, 0.8]);
+                }
+            }
+            Some("vt") if p.len() >= 3 => {
+                let f = |i: usize| p[i].parse::<f64>().unwrap_or(0.0);
+                vts.push(glam::DVec2::new(f(1), f(2)));
             }
             Some("usemtl") if p.len() >= 2 => {
+                cur_tex = mtl_tex.get(p[1]).copied();
+                cur_kd = mtl_colors.get(p[1]).map(|c| crate::scancolor::from_u8(*c));
                 cur = match mtl_colors.get(p[1]) {
                     Some(c) => {
                         let idx = colors.iter().position(|x| x == c).unwrap_or_else(|| {
@@ -717,22 +782,44 @@ pub fn read_obj(path: &Path) -> Res<ImportResult> {
             }
             Some("f") if p.len() >= 4 => {
                 let nv = m.verts.len() as i64;
+                let nt = vts.len() as i64;
                 let idx: Vec<u32> = p[1..]
                     .iter()
                     .filter_map(|s| s.split('/').next()?.parse::<i64>().ok())
                     .map(|i| if i < 0 { (nv + i) as u32 } else { (i - 1) as u32 })
                     .collect();
+                let tix: Vec<Option<usize>> = p[1..]
+                    .iter()
+                    .map(|s| s.split('/').nth(1).and_then(|t| t.parse::<i64>().ok()).map(|i| if i < 0 { (nt + i) as usize } else { (i - 1) as usize }))
+                    .collect();
                 for k in 1..idx.len().saturating_sub(1) {
                     m.add_tri(idx[0], idx[k], idx[k + 1]);
                     *m.colors.last_mut().unwrap() = cur;
+                    let uv = match (cur_tex, tix[0], tix[k], tix[k + 1]) {
+                        (Some(img), Some(a), Some(b), Some(c)) if a < vts.len() && b < vts.len() && c < vts.len() => Some((img, [vts[a], vts[b], vts[c]])),
+                        _ => None,
+                    };
+                    scan.tri_uv.push(uv);
+                    scan.tri_rgb.push(cur_kd);
                 }
             }
             _ => {}
         }
     }
-    m.weld(1e-5);
+    if has_vrgb {
+        scan.vert_rgb = Some(vrgb);
+    }
+    // only a real colour scan (texture or vertex colours) goes through the colour tools;
+    // plain material colours keep working as before
+    let scan = if scan.images.is_empty() && scan.vert_rgb.is_none() {
+        m.weld(1e-5);
+        None
+    } else {
+        scan.tri_rgb = vec![None; m.tris.len()];
+        Some(scan)
+    };
     let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    Ok(ImportResult { objects: vec![Imported { name, mesh: m }], colors })
+    Ok(ImportResult { objects: vec![Imported { name, mesh: m, scan }], colors })
 }
 
 fn parse_color(s: &str) -> Option<[u8; 3]> {
@@ -969,7 +1056,7 @@ pub fn read_3mf<R: Read + Seek>(reader: R) -> Res<ImportResult> {
             .or(root.objects.get(id).map(|o| o.name.clone()))
             .filter(|s| !s.is_empty())
             .unwrap_or(format!("Object {}", i + 1));
-        objects.push(Imported { name, mesh });
+        objects.push(Imported { name, mesh, scan: None });
     }
     Ok(ImportResult { objects, colors })
 }
@@ -1044,13 +1131,14 @@ pub fn import_file(path: &Path) -> Res<ImportResult> {
         "stl" => {
             let data = std::fs::read(path).map_err(err)?;
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            Ok(ImportResult { objects: vec![Imported { name, mesh: read_stl(&data)? }], colors: vec![] })
+            Ok(ImportResult { objects: vec![Imported { name, mesh: read_stl(&data)?, scan: None }], colors: vec![] })
         }
         "obj" => read_obj(path),
         "ply" => {
             let data = std::fs::read(path).map_err(err)?;
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            Ok(ImportResult { objects: vec![Imported { name, mesh: read_ply(&data)? }], colors: vec![] })
+            let (mesh, scan) = read_ply_full(&data, path.parent())?;
+            Ok(ImportResult { objects: vec![Imported { name, mesh, scan: if scan.is_empty() { None } else { Some(scan) } }], colors: vec![] })
         }
         "3mf" => read_3mf(std::fs::File::open(path).map_err(err)?),
         _ => Err(format!("Unsupported file type: .{ext} (use STL, OBJ, PLY or 3MF)")),
@@ -1190,5 +1278,32 @@ mod ply_tests {
         assert_eq!(m.verts[2].y, 3.0);
         let cloud = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n";
         assert!(super::read_ply(cloud).is_err());
+    }
+}
+
+#[cfg(test)]
+mod obj_texture_tests {
+    #[test]
+    fn textured_obj_brings_its_colours() {
+        let dir = std::env::temp_dir().join(format!("rf_objtex_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbImage::from_fn(8, 8, |x, _| if x < 4 { image::Rgb([200, 20, 20]) } else { image::Rgb([20, 20, 200]) });
+        img.save(dir.join("scan_tex.png")).unwrap();
+        std::fs::write(dir.join("scan.mtl"), "newmtl m0\nKd 1 1 1\nmap_Kd scan_tex.png\n").unwrap();
+        std::fs::write(
+            dir.join("scan.obj"),
+            "mtllib scan.mtl\nv 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl m0\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n",
+        )
+        .unwrap();
+        let r = super::import_file(&dir.join("scan.obj")).unwrap();
+        let ob = &r.objects[0];
+        let src = ob.scan.as_ref().expect("texture read");
+        assert_eq!(src.images.len(), 1);
+        assert!(src.tri_uv.iter().all(|u| u.is_some()));
+        let mut fil = crate::scene::Document::default().filaments;
+        let (m, sc) = crate::scancolor::import(&ob.mesh, src, 4, &mut fil);
+        assert!(m.tris.len() > 2);
+        assert_eq!(sc.palette.colors.len(), 2, "{:?}", sc.palette.colors);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

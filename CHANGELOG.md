@@ -2,6 +2,21 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.19.0 — 2026-11-29
+- **Colour scans**: importing a colour scan keeps its colour.
+  - Reads texture colour (OBJ + MTL + JPG/PNG, PLY with texture coordinates) and vertex or
+    face colours (PLY, OBJ), as Revo Scan exports them.
+  - Sharpens the mesh where the colour changes, so edges like a bill or an eye stay crisp.
+  - Boils the colours down to a few filaments (2–8), keeping small but different details
+    like eyes while folding edge blends and specks into their neighbours.
+  - New **Scan colours** section in the Inspector: choose how many colours, and which
+    filament prints each one; pick the same filament for two colours to merge them, or make
+    a new filament in that exact colour.
+  - Colours survive Big print: Tidy up keeps them when it reduces triangles or fills holes,
+    and the pieces keep them when cut.
+- Files opened from the command line (or by double-click) are imported the same way as
+  File ▸ Import, so colour scans get their colour tools.
+
 ## 1.18.0 — 2026-11-28
 - **Big print — cut into pieces** (Inspector, for any part): made for 3D scans and anything
   too big for the plate.

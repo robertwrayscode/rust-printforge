@@ -30,6 +30,7 @@ pub mod theme;
 pub mod ribbon;
 pub mod supports;
 pub mod bigprint;
+pub mod scancolor;
 pub mod settings;
 pub mod history;
 pub mod imaging;
@@ -159,14 +160,20 @@ fn main() {
             let mut file = None;
             if let Some(p) = other {
                 let p = PathBuf::from(p);
-                match load_any(&p) {
-                    Ok(d) => {
-                        doc = d;
-                        if p.extension().map(|e| e == "pforge").unwrap_or(false) {
+                if p.extension().map(|e| e.eq_ignore_ascii_case("pforge")).unwrap_or(false) {
+                    match load_any(&p) {
+                        Ok(d) => {
+                            doc = d;
                             file = Some(p);
                         }
+                        Err(e) => eprintln!("couldn't open {}: {e}", p.display()),
                     }
-                    Err(e) => eprintln!("couldn't open {}: {e}", p.display()),
+                } else {
+                    // models are imported by the app itself, so colour scans get their colour tools
+                    match io::import_file(&p) {
+                        Ok(r) => *app::PENDING_IMPORT.lock().unwrap() = Some(r),
+                        Err(e) => eprintln!("couldn't open {}: {e}", p.display()),
+                    }
                 }
             }
             if std::env::var("ROBOFORGE_DEMO").is_ok() {

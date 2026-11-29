@@ -61,7 +61,14 @@ pub fn clean(m: &Mesh, o: &CleanOptions) -> (Mesh, CleanReport) {
         rep.holes_filled = fill_holes(&mut m);
     }
     if o.target_tris > 0 && m.tris.len() > o.target_tris {
+        let before = m.clone();
         m = simplify(&m, o.target_tris);
+        // keep a colour scan's colours
+        crate::scancolor::transfer_colors(&before, &mut m);
+    } else if m.colors.iter().any(|c| *c == crate::mesh::NO_COLOR) && m.colors.iter().any(|c| *c != crate::mesh::NO_COLOR) {
+        // patches over holes take the colour round them
+        let before = m.clone();
+        crate::scancolor::transfer_colors(&before, &mut m);
     }
     crate::shapes::orient_outward(&mut m);
     rep.tris_after = m.tris.len();

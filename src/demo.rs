@@ -26,6 +26,9 @@ pub fn doc_from_import(r: ImportResult) -> Document {
                 *c = slot.get(*c as usize).copied().unwrap_or(0);
             }
         }
+        if let Some(src) = ob.scan.take() {
+            ob.mesh = crate::scancolor::import(&ob.mesh, &src, 5, &mut d.filaments).0;
+        }
         ob.mesh.translate(shift);
         let (m, size, off) = normalize_mesh(ob.mesh);
         let id = d.alloc_id();

@@ -367,6 +367,8 @@ pub struct App {
     split_pin_d: f64,
     split_preview: Option<(u64, usize, f64)>,
     big: BigPrint,
+    /// colour scans imported this session, by object
+    scan_cols: HashMap<u64, crate::scancolor::ScanColours>,
     split_apply: Option<u64>,
     thread_outside: bool,
     thread_d: Option<(u64, f64)>,
@@ -520,6 +522,7 @@ impl App {
             split_pin_d: 5.0,
             split_preview: None,
             big: BigPrint::default(),
+            scan_cols: HashMap::new(),
             split_apply: None,
             thread_outside: true,
             thread_d: None,
@@ -2070,11 +2073,19 @@ impl App {
         let shift = DVec3::new(-all.center().x, -all.center().y, -all.min.z);
         let mut ids = vec![];
         let mut warn_units = false;
+        let mut coloured = 0;
         for mut ob in r.objects {
             for c in &mut ob.mesh.colors {
                 if *c != NO_COLOR {
                     *c = slot_of.get(*c as usize).copied().unwrap_or(0);
                 }
+            }
+            let mut scan_cols = None;
+            if let Some(src) = ob.scan.take() {
+                let (m, sc) = crate::scancolor::import(&ob.mesh, &src, 5, &mut self.doc.filaments);
+                ob.mesh = m;
+                scan_cols = Some(sc);
+                coloured += 1;
             }
             ob.mesh.translate(shift);
             let (m, size, off) = normalize_mesh(ob.mesh);
@@ -2086,9 +2097,12 @@ impl App {
             o.pos = off;
             o.color = 0;
             ids.push(id);
+            if let Some(sc) = scan_cols {
+                self.scan_cols.insert(id, sc);
+            }
             self.doc.objects.push(o);
         }
-        self.status = format!("Imported {} object(s).{}", ids.len(), if warn_units { " It's tiny — it may be in inches or metres; scale it up in the inspector." } else { "" });
+        self.status = format!("Imported {} object(s){}.{}", ids.len(), if coloured > 0 { " with scan colours — change them under Scan colours in the Inspector" } else { "" }, if warn_units { " It's tiny — it may be in inches or metres; scale it up in the inspector." } else { "" });
         self.selection = ids;
         self.touch();
     }
@@ -3669,6 +3683,81 @@ impl App {
                     ui.label(what);
                 });
             }
+        }
+    }
+
+    fn scan_colour_section(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(sc) = self.scan_cols.get(&id).cloned() else { return };
+        ui.label(RichText::new("The scan's colours, boiled down to a few filaments. Choose how many, and which filament prints each one — pick the same filament for two colours to merge them (e.g. a shadow into skin).").small().weak());
+        let mut k = sc.palette.colors.len();
+        let mut changed = None;
+        ui.horizontal(|ui| {
+            ui.label("Colours");
+            if ui.add(egui::Slider::new(&mut k, 2..=8)).changed() {
+                changed = Some(k);
+            }
+        });
+        let mut new_map = sc.map.clone();
+        let mut map_changed = false;
+        let mut add_new: Option<usize> = None;
+        for (i, c) in sc.palette.colors.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 18.0), Sense::hover());
+                ui.painter().rect_filled(r, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+                ui.label(RichText::new(format!("{:>4.1}%", sc.palette.share[i] * 100.0)).monospace().small());
+                ui.label(RichText::new("prints as").small().weak());
+                let cur = new_map[i] as usize;
+                let fil = self.doc.filaments.get(cur).cloned();
+                let label = fil.as_ref().map(|f| f.name.clone()).unwrap_or_else(|| "?".into());
+                let (sw, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+                if let Some(f) = &fil {
+                    ui.painter().rect_filled(sw, 3.0, Color32::from_rgb(f.color[0], f.color[1], f.color[2]));
+                }
+                egui::ComboBox::from_id_salt(("scanmap", id, i)).selected_text(label).width(130.0).show_ui(ui, |ui| {
+                    for (fi, f) in self.doc.filaments.iter().enumerate() {
+                        let txt = RichText::new(f.name.clone()).color(Color32::from_rgb(f.color[0], f.color[1], f.color[2]));
+                        if ui.selectable_label(fi == cur, txt).clicked() {
+                            new_map[i] = fi as u8;
+                            map_changed = true;
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("New filament in this colour").clicked() {
+                        add_new = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = add_new {
+            if self.doc.filaments.len() < 24 {
+                let c = sc.palette.colors[i];
+                self.doc.filaments.push(Filament { name: format!("Scan colour {}", self.doc.filaments.len() + 1), color: c, material: "PLA".into() });
+                new_map[i] = (self.doc.filaments.len() - 1) as u8;
+                map_changed = true;
+            } else {
+                self.status = "You already have 24 filaments — pick one of them instead.".into();
+            }
+        }
+        let used: std::collections::HashSet<u8> = new_map.iter().copied().collect();
+        ui.label(RichText::new(format!("Prints with {} filament{}.", used.len(), if used.len() == 1 { "" } else { "s" })).small());
+        let mut next = None;
+        if let Some(k) = changed {
+            let palette = crate::scancolor::reduce(&sc.baked, k);
+            let map = crate::scancolor::map_to_filaments(&palette, &mut self.doc.filaments);
+            next = Some(crate::scancolor::ScanColours { baked: sc.baked.clone(), palette, map });
+        } else if map_changed {
+            next = Some(crate::scancolor::ScanColours { map: new_map, ..sc.clone() });
+        }
+        if let Some(n) = next {
+            if let Some(o) = self.doc.find_mut(id) {
+                if let Kind::Mesh(m) = &o.kind {
+                    let mut mm = (**m).clone();
+                    n.apply(&mut mm);
+                    o.kind = Kind::Mesh(Arc::new(mm));
+                }
+            }
+            self.scan_cols.insert(id, n);
+            self.touch();
         }
     }
 
@@ -5607,6 +5696,17 @@ impl App {
                 ui.label(RichText::new("Saves plastic and time on big solid parts. In Bambu Studio set the wall loops to cover the thickness you chose.").small().weak());
             });
             let wb = self.world_bounds(o.id);
+            if self.scan_cols.contains_key(&o.id) {
+                let ntris = match &o.kind {
+                    Kind::Mesh(m) => m.tris.len(),
+                    _ => 0,
+                };
+                if self.scan_cols.get(&o.id).map(|s| s.baked.mesh.tris.len() == ntris).unwrap_or(false) {
+                    egui::CollapsingHeader::new("Scan colours").id_salt("scan_cols").default_open(true).show(ui, |ui| {
+                        self.scan_colour_section(ui, o.id);
+                    });
+                }
+            }
             let big_open = egui::CollapsingHeader::new("Big print — cut into pieces").id_salt("big_hdr").show(ui, |ui| {
                 self.big_print_section(ui, o.id, wb);
             });
@@ -7694,6 +7794,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_discard = Some(PendingAction::Close);
         }
+        if let Some(r) = PENDING_IMPORT.lock().ok().and_then(|mut g| g.take()) {
+            self.add_imported(r);
+            self.fit_view(false);
+        }
         self.poll_check();
         self.poll_big();
         if self.big.job.is_some() {
@@ -7841,6 +7945,9 @@ enum GhostSrc {
 /// Drag payload for a My Parts tile.
 #[derive(Clone, Copy)]
 struct MyPartDrag(usize);
+
+/// A model given on the command line, imported on the first frame.
+pub static PENDING_IMPORT: std::sync::Mutex<Option<io::ImportResult>> = std::sync::Mutex::new(None);
 
 /// Settings and state of the Big print section.
 struct BigPrint {
