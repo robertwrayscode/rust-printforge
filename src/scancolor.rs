@@ -276,7 +276,10 @@ pub struct Palette {
 
 /// k-means in Lab space, weighted by triangle area; the same input always gives the same answer.
 pub fn reduce(b: &Baked, k: usize) -> Palette {
-    let k = k.clamp(1, 16);
+    let want = k.clamp(1, 16);
+    // find more colours than asked for, then merge the least important pairs, so a small but
+    // very different colour (an eye) outlives a slightly different shade of a big one
+    let k = (want * 2).clamp(want, 16).max(10.min(16));
     let n = b.rgb.len();
     let labs: Vec<[f32; 3]> = b.rgb.iter().map(|c| lab(*c)).collect();
     let area: Vec<f64> = (0..n).map(|t| b.mesh.tri_normal_area(t).1.max(1e-9)).collect();
@@ -396,6 +399,39 @@ pub fn reduce(b: &Baked, k: usize) -> Palette {
         for a in assign.iter_mut() {
             if *a as usize == small {
                 *a = into as u8;
+            }
+        }
+    }
+    // merge down to the number asked for: the pair that's closest, weighted by how little
+    // surface the smaller one covers
+    loop {
+        let live: Vec<usize> = (0..centres.len()).filter(|c| share[*c] > 0.0).collect();
+        if live.len() <= want {
+            break;
+        }
+        let total: f64 = share.iter().sum::<f64>().max(1e-12);
+        let mut best = (0, 0, f64::MAX);
+        for (i, &a) in live.iter().enumerate() {
+            for &b2 in &live[i + 1..] {
+                let cost = d2(&centres[a], &centres[b2]) as f64 * (share[a].min(share[b2]) / total).sqrt();
+                if cost < best.2 {
+                    best = (a, b2, cost);
+                }
+            }
+        }
+        let (a, b2, _) = best;
+        let (keep_c, gone) = if share[a] >= share[b2] { (a, b2) } else { (b2, a) };
+        let (wa, wb) = (share[keep_c], share[gone]);
+        for q in 0..3 {
+            centres[keep_c][q] = ((centres[keep_c][q] as f64 * wa + centres[gone][q] as f64 * wb) / (wa + wb)) as f32;
+            rgb_sum[keep_c][q] += rgb_sum[gone][q];
+            rgb_sum[gone][q] = 0.0;
+        }
+        share[keep_c] += share[gone];
+        share[gone] = 0.0;
+        for x in assign.iter_mut() {
+            if *x as usize == gone {
+                *x = keep_c as u8;
             }
         }
     }

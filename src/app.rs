@@ -3573,11 +3573,10 @@ impl App {
         }
         if let Some(r) = &self.big.report {
             let txt = format!(
-                "{}{} down to {} triangles.{}",
+                "{}{}{}",
                 if r.holes_filled > 0 { format!("Filled {} hole{}. ", r.holes_filled, if r.holes_filled == 1 { "" } else { "s" }) } else { String::new() },
-                group_digits(r.tris_before),
-                group_digits(r.tris_after),
-                if r.scraps_removed > 0 { format!(" Removed {} floating bit{}.", r.scraps_removed, if r.scraps_removed == 1 { "" } else { "s" }) } else { String::new() }
+                if r.scraps_removed > 0 { format!("Removed {} floating bit{}. ", r.scraps_removed, if r.scraps_removed == 1 { "" } else { "s" }) } else { String::new() },
+                if r.tris_after < r.tris_before { format!("{} down to {} triangles.", group_digits(r.tris_before), group_digits(r.tris_after)) } else { format!("{} triangles.", group_digits(r.tris_after)) }
             );
             ui.label(RichText::new(txt).small());
             if r.closed {
@@ -3715,11 +3714,15 @@ impl App {
                 }
                 egui::ComboBox::from_id_salt(("scanmap", id, i)).selected_text(label).width(130.0).show_ui(ui, |ui| {
                     for (fi, f) in self.doc.filaments.iter().enumerate() {
-                        let txt = RichText::new(f.name.clone()).color(Color32::from_rgb(f.color[0], f.color[1], f.color[2]));
-                        if ui.selectable_label(fi == cur, txt).clicked() {
-                            new_map[i] = fi as u8;
-                            map_changed = true;
-                        }
+                        ui.horizontal(|ui| {
+                            let (sw, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
+                            ui.painter().rect_filled(sw, 3.0, Color32::from_rgb(f.color[0], f.color[1], f.color[2]));
+                            ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, Color32::from_gray(120)), egui::StrokeKind::Inside);
+                            if ui.selectable_label(fi == cur, f.name.clone()).clicked() {
+                                new_map[i] = fi as u8;
+                                map_changed = true;
+                            }
+                        });
                     }
                     ui.separator();
                     if ui.button("New filament in this colour").clicked() {
@@ -3824,7 +3827,7 @@ impl App {
                     ob.pos = off;
                     ob.rot = DVec3::ZERO;
                 }
-                self.status = format!("Tidied up: {} down to {} triangles.", group_digits(rep.tris_before), group_digits(rep.tris_after));
+                self.status = if rep.closed { "Tidied up — it's a closed solid, ready to cut.".to_string() } else { "Tidied up, but there are still gaps.".to_string() };
                 self.big.report = Some(rep);
                 self.big.plan = None;
                 self.touch();
@@ -7796,7 +7799,7 @@ impl eframe::App for App {
         }
         if let Some(r) = PENDING_IMPORT.lock().ok().and_then(|mut g| g.take()) {
             self.add_imported(r);
-            self.fit_view(false);
+            self.fit_view(true);
         }
         self.poll_check();
         self.poll_big();

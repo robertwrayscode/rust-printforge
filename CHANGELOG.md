@@ -2,6 +2,12 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.19.1 — 2026-11-29
+- Scan colours: asking for fewer colours now keeps the most different ones (e.g. yellow, orange
+  and black eyes) instead of two shades of yellow; the filament list shows colour swatches.
+- A model opened at start-up is framed in the view.
+- Clearer Tidy up report.
+
 ## 1.19.0 — 2026-11-29
 - **Colour scans**: importing a colour scan keeps its colour.
   - Reads texture colour (OBJ + MTL + JPG/PNG, PLY with texture coordinates) and vertex or
