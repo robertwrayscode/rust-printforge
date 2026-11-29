@@ -27,6 +27,7 @@ pub mod surface_text;
 pub mod sketch;
 pub mod thumbs;
 pub mod theme;
+pub mod ribbon;
 pub mod settings;
 pub mod history;
 pub mod imaging;

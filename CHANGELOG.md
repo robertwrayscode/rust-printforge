@@ -2,6 +2,14 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.15.0 — 2026-11-28
+- **New-look toolbar ribbon**: every tool has its own icon with the name underneath, in
+  labelled groups — Tools, Shape, Arrange, Check & view. The current tool is highlighted,
+  Move / Rotate / Scale is a neat switch, and Group / Ungroup grey out when they can't be used.
+- **Print** is now a solid green button with **Export to Bambu** beside it in the top bar.
+- **View buttons fixed**: Home / Top / Front / Right / Back / Left sit in one tidy bar lined up
+  with the right edge of the 3D view (Right was being cut off).
+
 ## 1.14.1 — 2026-11-28
 - **Paint brush stays inside edges** (on by default): the brush stops at sharp edges and
   corners, so colour doesn't spill out of a dimple, over a rim or round a corner — e.g. one

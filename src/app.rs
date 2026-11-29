@@ -4217,92 +4217,138 @@ impl App {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(RichText::new("▶ Print").strong().color(crate::theme::export_green())).on_hover_text("Check the design, then open it in Bambu Studio ready to slice and print (Ctrl+P)").clicked() {
+                ui.spacing_mut().button_padding = egui::vec2(12.0, 3.0);
+                let print = egui::Button::new(RichText::new("▶  Print").strong().color(egui::Color32::from_rgb(0x0B, 0x2A, 0x17)))
+                    .fill(crate::theme::export_green())
+                    .corner_radius(6.0)
+                    .min_size(egui::vec2(78.0, 24.0));
+                if ui.add(print).on_hover_text("Check the design, then open it in Bambu Studio ready to slice and print (Ctrl+P)").clicked() {
                     self.request_print();
                 }
-                if ui.button(RichText::new("⬆ Export to Bambu").color(crate::theme::export_green())).on_hover_text("Save a Bambu Studio file somewhere you choose").clicked() {
+                let export = egui::Button::new(RichText::new("⬆  Export to Bambu").color(crate::theme::export_green()))
+                    .stroke(egui::Stroke::new(1.0, crate::theme::export_green().gamma_multiply(0.7)))
+                    .fill(egui::Color32::TRANSPARENT)
+                    .corner_radius(6.0)
+                    .min_size(egui::vec2(0.0, 24.0));
+                if ui.add(export).on_hover_text("Save a Bambu Studio file somewhere you choose").clicked() {
                     self.request_export(ExportKind::Bambu);
-                }
-            if ui.button("✨ Make it printable").on_hover_text("Turn parts onto their best face, put everything on the plate, spread parts out, then check").clicked() {
-                self.make_printable();
-            }
-            if ui.selectable_label(self.preview.is_some(), "Preview").on_hover_text("Layer-by-layer preview with print time, filament and colour-change estimates").clicked() {
-                if self.preview.is_some() {
-                    self.preview = None;
-                } else {
-                    self.start_preview();
-                }
-                self.geometry_dirty = true;
-            }
-            if ui.selectable_label(self.xray, "👁 See-through").on_hover_text("Make every part see-through so you can look inside — e.g. to check a hole you cut (X)").clicked() {
-                self.xray = !self.xray;
-                self.geometry_dirty = true;
-            }
-            if ui.selectable_label(self.show_overhangs, "Overhangs").on_hover_text("Show faces that will need support (orange)").clicked() {
-                self.show_overhangs = !self.show_overhangs;
-                self.geometry_dirty = true;
-            }
-                let checking = self.check_rx.is_some();
-                if ui.add_enabled(!checking, egui::Button::new(RichText::new("✔ Check printability").strong())).clicked() {
-                    self.start_check();
                 }
             });
         });
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let mut tool = self.tool;
-            ui.selectable_value(&mut tool, Tool::Select, "Select");
-            ui.selectable_value(&mut tool, Tool::Paint, "Paint");
-            ui.selectable_value(&mut tool, Tool::Fill, "Fill");
-            ui.selectable_value(&mut tool, Tool::LayFlat, "Lay flat");
-            ui.selectable_value(&mut tool, Tool::SnapFaces, "Snap faces");
-            ui.selectable_value(&mut tool, Tool::PushPull, "Push/Pull");
-            ui.selectable_value(&mut tool, Tool::Raise, "Raise/Sink").on_hover_text("Draw a rectangle, circle or outline on a face and raise it up or sink it in");
-            ui.selectable_value(&mut tool, Tool::Sculpt, "Sculpt").on_hover_text("Push, pull, smooth and drag areas of a surface with a soft brush");
-            ui.selectable_value(&mut tool, Tool::Measure, "Measure");
-            if ui.selectable_label(self.ai.open, "✨ AI helper").on_hover_text("Describe what you want and an AI builds it (your local model or Claude)").clicked() {
-                self.ai.open = !self.ai.open;
-            }
-            if ui.selectable_label(self.tool == Tool::SurfaceText, "Aa Text on part").on_hover_text("Raised or cut-in lettering on any face of a part, flat or curved").clicked() {
-                tool = if self.tool == Tool::SurfaceText { Tool::Select } else { Tool::SurfaceText };
-            }
-            if ui.button("✏ Sketch").on_hover_text("Draw your own outline, then push it up or spin it into a 3D part").clicked() {
-                self.sketch = Some(crate::sketch::SketchEditor::new());
-            }
-            if tool != self.tool {
-                self.tool = tool;
-                self.measure.clear();
-                self.snap_from = None;
-                self.pp = None;
-                self.raise_cancel();
-                self.sculpt_ring = None;
-                self.geometry_dirty = true;
-            }
-            ui.separator();
-            if self.tool == Tool::Select {
-                ui.selectable_value(&mut self.gizmo_kind, GizmoKind::Move, "Move");
-                ui.selectable_value(&mut self.gizmo_kind, GizmoKind::Rotate, "Rotate");
-                ui.selectable_value(&mut self.gizmo_kind, GizmoKind::Scale, "Scale");
-                ui.selectable_value(&mut self.gizmo_kind, GizmoKind::Off, "No gizmo");
-                ui.separator();
-            }
-            if ui.button("Group").on_hover_text("Combine selected (holes cut solids) — Ctrl/Cmd+G").clicked() {
-                self.group();
-            }
-            if ui.button("Ungroup").on_hover_text("Ctrl/Cmd+Shift+G").clicked() {
-                self.ungroup();
-            }
-            ui.separator();
-            ui.label("Snap");
-            egui::ComboBox::from_id_salt("snap").width(60.0).selected_text(if self.snap == 0.0 { "off".to_string() } else { format!("{}", self.snap) }).show_ui(ui, |ui| {
-                for s in [0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0] {
-                    ui.selectable_value(&mut self.snap, s, if s == 0.0 { "off".to_string() } else { format!("{s} mm") });
+        use crate::ribbon::{divider, group, segmented, tile, Icon};
+        ui.add_space(3.0);
+        egui::ScrollArea::horizontal().id_salt("ribbon").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let mut tool = self.tool;
+                let pick = |ui: &mut egui::Ui, t: Tool, icon: Icon, label: &str, tip: &str, tool: &mut Tool| {
+                    if tile(ui, icon, label, *tool == t, true).on_hover_text(tip).clicked() {
+                        *tool = t;
+                    }
+                };
+                group(ui, "Tools", |ui| {
+                    pick(ui, Tool::Select, Icon::Select, "Select", "Pick, move, turn and resize parts (Esc)", &mut tool);
+                    pick(ui, Tool::Paint, Icon::Paint, "Paint", "Brush colour onto a part — stays inside sharp edges", &mut tool);
+                    pick(ui, Tool::Fill, Icon::Fill, "Fill", "Colour a whole face or area in one click", &mut tool);
+                    pick(ui, Tool::LayFlat, Icon::LayFlat, "Lay flat", "Click a face to make it the bottom", &mut tool);
+                    pick(ui, Tool::SnapFaces, Icon::SnapFaces, "Snap faces", "Click a face, then a face on another part, to stick them together", &mut tool);
+                    pick(ui, Tool::Measure, Icon::Measure, "Measure", "Click two points to measure between them", &mut tool);
+                });
+                divider(ui);
+                let mut open_sketch = false;
+                group(ui, "Shape", |ui| {
+                    pick(ui, Tool::PushPull, Icon::PushPull, "Push/Pull", "Drag a flat face in or out", &mut tool);
+                    pick(ui, Tool::Raise, Icon::Raise, "Raise/Sink", "Draw a rectangle, circle or outline on a face and raise it up or sink it in", &mut tool);
+                    pick(ui, Tool::Sculpt, Icon::Sculpt, "Sculpt", "Push, pull, smooth and drag areas of a surface with a soft brush", &mut tool);
+                    if tile(ui, Icon::Text, "Text", tool == Tool::SurfaceText, true).on_hover_text("Raised or cut-in lettering on any face of a part, flat or curved").clicked() {
+                        tool = if tool == Tool::SurfaceText { Tool::Select } else { Tool::SurfaceText };
+                    }
+                    if tile(ui, Icon::Sketch, "Sketch", false, true).on_hover_text("Draw your own outline, then push it up or spin it into a 3D part").clicked() {
+                        open_sketch = true;
+                    }
+                    if tile(ui, Icon::Ai, "AI helper", self.ai.open, true).on_hover_text("Describe what you want and an AI builds it (your local model or Claude)").clicked() {
+                        self.ai.open = !self.ai.open;
+                    }
+                });
+                if open_sketch {
+                    self.sketch = Some(crate::sketch::SketchEditor::new());
                 }
+                if tool != self.tool {
+                    self.tool = tool;
+                    self.measure.clear();
+                    self.snap_from = None;
+                    self.pp = None;
+                    self.raise_cancel();
+                    self.sculpt_ring = None;
+                    self.geometry_dirty = true;
+                }
+                divider(ui);
+                let (mut grp, mut ungrp) = (false, false);
+                group(ui, "Arrange", |ui| {
+                    grp = tile(ui, Icon::Group, "Group", false, self.selection.len() >= 2).on_hover_text("Combine selected (holes cut solids) — Ctrl/Cmd+G").clicked();
+                    ungrp = tile(ui, Icon::Ungroup, "Ungroup", false, !self.selection.is_empty()).on_hover_text("Ctrl/Cmd+Shift+G").clicked();
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.add_space(1.0);
+                        if self.tool == Tool::Select {
+                            segmented(ui, &mut self.gizmo_kind, &[
+                                (GizmoKind::Move, "Move", "Arrows to slide the part"),
+                                (GizmoKind::Rotate, "Rotate", "Rings to turn the part"),
+                                (GizmoKind::Scale, "Scale", "Handles to resize the part"),
+                                (GizmoKind::Off, "Off", "Hide the handles"),
+                            ]);
+                        } else {
+                            ui.add_space(22.0);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Snap").size(11.5).color(crate::theme::tile_text()));
+                            egui::ComboBox::from_id_salt("snap").width(62.0).selected_text(if self.snap == 0.0 { "off".to_string() } else { format!("{} mm", self.snap) }).show_ui(ui, |ui| {
+                                for s in [0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0] {
+                                    ui.selectable_value(&mut self.snap, s, if s == 0.0 { "off".to_string() } else { format!("{s} mm") });
+                                }
+                            });
+                        });
+                    });
+                });
+                if grp {
+                    self.group();
+                }
+                if ungrp {
+                    self.ungroup();
+                }
+                divider(ui);
+                group(ui, "Check & view", |ui| {
+                    let checking = self.check_rx.is_some();
+                    if tile(ui, Icon::Check, if checking { "Checking…" } else { "Check" }, false, !checking).on_hover_text("Look for anything that won't print well").clicked() {
+                        self.start_check();
+                    }
+                    if tile(ui, Icon::Wand, "Make printable", false, true).on_hover_text("Turn parts onto their best face, put everything on the plate, spread parts out, then check").clicked() {
+                        self.make_printable();
+                    }
+                    if tile(ui, Icon::Overhangs, "Overhangs", self.show_overhangs, true).on_hover_text("Show faces that will need support (orange)").clicked() {
+                        self.show_overhangs = !self.show_overhangs;
+                        self.geometry_dirty = true;
+                    }
+                    if tile(ui, Icon::SeeThrough, "See-through", self.xray, true).on_hover_text("Make every part see-through so you can look inside (X)").clicked() {
+                        self.xray = !self.xray;
+                        self.geometry_dirty = true;
+                    }
+                    if tile(ui, Icon::Preview, "Preview", self.preview.is_some(), true).on_hover_text("Layer-by-layer preview with print time, filament and colour-change estimates").clicked() {
+                        if self.preview.is_some() {
+                            self.preview = None;
+                        } else {
+                            self.start_preview();
+                        }
+                        self.geometry_dirty = true;
+                    }
+                });
             });
-            ui.separator();
         });
+        ui.add_space(2.0);
     }
 
     fn left_panel(&mut self, ui: &mut egui::Ui) {
@@ -5826,20 +5872,13 @@ impl App {
         // view cube-ish buttons
         self.plate_tabs(ui, rect);
         let mut go_home = false;
-        let area = Rect::from_min_size(rect.right_top() + Vec2::new(-190.0, 8.0), Vec2::new(182.0, 26.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.horizontal(|ui| {
-                for (n, y, p) in [("Home", -60.0, 32.0), ("Top", -90.0, 89.99), ("Front", -90.0, 0.0), ("Right", 0.0, 0.0)] {
-                    if ui.small_button(n).clicked() {
-                        self.camera.yaw = y;
-                        self.camera.pitch = p;
-                        if n == "Home" {
-                            go_home = true;
-                        }
-                    }
-                }
-            });
-        });
+        let views = [("Home", -60.0, 32.0), ("Top", -90.0, 89.99), ("Front", -90.0, 0.0), ("Right", 0.0, 0.0), ("Back", 90.0, 0.0), ("Left", 180.0, 0.0)];
+        let labels: Vec<(&str, &str)> = views.iter().map(|v| (v.0, if v.0 == "Home" { "Angled view of everything (F fits to the selection)" } else { "Look straight at this side" })).collect();
+        if let Some(i) = crate::ribbon::view_pill(ui, rect.right_top() + Vec2::new(-10.0, 8.0), &labels) {
+            self.camera.yaw = views[i].1;
+            self.camera.pitch = views[i].2;
+            go_home = i == 0;
+        }
         if go_home && !self.doc.objects.is_empty() {
             self.fit_view(false);
         }
