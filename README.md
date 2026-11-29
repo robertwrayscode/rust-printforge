@@ -79,6 +79,7 @@ own settings in the Inspector:
 - **My Parts:** save your own designs and reuse them from the Shapes panel, colours and settings included. Sort them into your own categories (e.g. Christmas), and add built-in parts to those categories too.
 - **Big print from scans:** import a scan (STL, OBJ, PLY, GLB/glTF), tidy it up, and cut it into numbered pieces that fit the H2C with pin holes or magnet pockets, spread across plates. Pieces can be solid or a hollow skin with solid pads for the pins.
 - **Colour scans:** keeps a scan's colour (texture or vertex colours), sharpens colour edges and boils it down to the filaments you choose.
+- **Big objects:** free sample models to try big prints with, and a shelf for your own big scans (added straight from a downloaded zip, textures and all).
 - **Shapes library:** search, section shortcuts, a recently-used row, and sections that show one row until you open them.
 - **Quick makers:** name keychains, cookie cutters (draw or trace a picture), and round lithophane lamp shades.
 - **Multiple plates:** tabs above the view (+ Plate); move parts between plates; Export to Bambu sends every plate in one project.
@@ -165,6 +166,8 @@ MIT. Uses egui/eframe, boolmesh, transform-gizmo, and the Ubuntu and Hack fonts
 (their own licences apply).
 
 ## Credits
+
+- Big objects samples (downloaded on first use): Avocado, Barramundi Fish and Water Bottle by Microsoft; Lantern by sbtron and Frank Galligan; all CC0, from the Khronos glTF Sample Assets.
 
 The Heads & animals models are credited in `assets/models/CREDITS.txt` (public domain, CC BY 3.0 and CC BY 4.0).
 

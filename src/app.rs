@@ -369,6 +369,10 @@ pub struct App {
     big: BigPrint,
     /// colour scans imported this session, by object
     scan_cols: HashMap<u64, crate::scancolor::ScanColours>,
+    /// Big objects shelf: sample thumbnails, the user's items (with thumbnails), a load job
+    big_thumbs: Vec<egui::TextureHandle>,
+    big_items: Option<Vec<(crate::bigobjects::Item, Option<egui::TextureHandle>)>>,
+    big_load: Option<BigLoad>,
     split_apply: Option<u64>,
     thread_outside: bool,
     thread_d: Option<(u64, f64)>,
@@ -523,6 +527,9 @@ impl App {
             split_preview: None,
             big: BigPrint::default(),
             scan_cols: HashMap::new(),
+            big_thumbs: vec![],
+            big_items: None,
+            big_load: None,
             split_apply: None,
             thread_outside: true,
             thread_d: None,
@@ -3575,7 +3582,7 @@ impl App {
             let txt = format!(
                 "{}{}{}",
                 if r.holes_filled > 0 { format!("Filled {} hole{}. ", r.holes_filled, if r.holes_filled == 1 { "" } else { "s" }) } else { String::new() },
-                if r.scraps_removed > 0 { format!("Removed {} floating bit{}. ", r.scraps_removed, if r.scraps_removed == 1 { "" } else { "s" }) } else { String::new() },
+                if r.scraps_removed > 0 { format!("Removed {} floating bit{}. ", r.scraps_removed, if r.scraps_removed == 1 { "" } else { "s" }) } else { String::new() } + &if r.parts_joined > 1 { format!("Joined {} overlapping parts. ", r.parts_joined) } else { String::new() },
                 if r.tris_after < r.tris_before { format!("{} down to {} triangles.", group_digits(r.tris_before), group_digits(r.tris_after)) } else { format!("{} triangles.", group_digits(r.tris_after)) }
             );
             ui.label(RichText::new(txt).small());
@@ -3779,6 +3786,106 @@ impl App {
             }
             self.scan_cols.insert(id, n);
             self.touch();
+        }
+    }
+
+    fn big_add(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Big scan or model", &["zip", "glb", "gltf", "obj", "ply", "stl", "3mf"]).pick_file() else { return };
+        match crate::bigobjects::add(&p) {
+            Ok(it) => {
+                self.status = format!("Added {} to Big objects.", it.name);
+                self.big_items = None;
+                let idx = crate::bigobjects::list().iter().position(|x| x.dir == it.dir);
+                if let Some(k) = idx {
+                    self.big_items = None;
+                    // load it straight away
+                    self.big_open_item(it, k);
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn big_open(&mut self, builtin: Option<usize>, user: Option<usize>) {
+        if let Some(i) = builtin {
+            let b = &crate::bigobjects::BUILTIN[i];
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let r = crate::bigobjects::fetch_builtin(i).and_then(|p| io::import_file(&p));
+                let _ = tx.send(r);
+            });
+            let what = if crate::bigobjects::builtin_cached(i).is_some() { format!("Opening {}…", b.name) } else { format!("Downloading {}…", b.name) };
+            self.status = what.clone();
+            self.big_load = Some(BigLoad { what, rx, size_mm: Some(b.size_mm), item: None });
+        } else if let Some(k) = user {
+            if let Some((it, _)) = self.big_items.as_ref().and_then(|v| v.get(k)).cloned() {
+                self.big_open_item(it, k);
+            }
+        }
+    }
+
+    fn big_open_item(&mut self, it: crate::bigobjects::Item, _k: usize) {
+        let (tx, rx) = mpsc::channel();
+        let f = it.file.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(io::import_file(&f));
+        });
+        let what = format!("Opening {}…", it.name);
+        self.status = what.clone();
+        self.big_load = Some(BigLoad { what, rx, size_mm: None, item: Some(it) });
+    }
+
+    fn poll_big_load(&mut self) {
+        let Some(l) = &self.big_load else { return };
+        let Ok(res) = l.rx.try_recv() else { return };
+        let l = self.big_load.take().unwrap();
+        match res {
+            Err(e) => self.status = e,
+            Ok(r) => {
+                self.add_imported(r);
+                let ids = self.selection.clone();
+                if let Some(target) = l.size_mm {
+                    for id in &ids {
+                        if let Some(o) = self.doc.find_mut(*id) {
+                            let f = target / o.size.max_element().max(1e-6);
+                            o.size *= f;
+                            o.pos.x *= f;
+                            o.pos.y *= f;
+                        }
+                    }
+                    self.touch();
+                }
+                // a thumbnail for the user's own item, the first time
+                if let (Some(it), Some(&id)) = (&l.item, ids.first()) {
+                    if !it.thumb_path().exists() {
+                        if let Some(o) = self.doc.find(id).cloned() {
+                            let m = self.cache.world_mesh(&o);
+                            let fil: Vec<[u8; 3]> = self.doc.filaments.iter().map(|f| f.color).collect();
+                            let base = o.color as usize;
+                            let px = crate::thumbs::render_mesh(&m, &|t| {
+                                let c = m.colors.get(t).copied().unwrap_or(crate::mesh::NO_COLOR);
+                                let i = if c == crate::mesh::NO_COLOR { base } else { c as usize };
+                                fil.get(i).copied().unwrap_or([200, 200, 200])
+                            });
+                            let n = crate::thumbs::THUMB as u32;
+                            if let Some(img) = image::RgbaImage::from_raw(n, n, px) {
+                                let _ = img.save(it.thumb_path());
+                            }
+                            self.big_items = None;
+                        }
+                    }
+                }
+                let name = l.what.trim_start_matches("Downloading ").trim_start_matches("Opening ").trim_end_matches('…').to_string();
+                for id in &ids {
+                    if let Some(o) = self.doc.find_mut(*id) {
+                        o.name = name.clone();
+                    }
+                }
+                self.fit_view(true);
+                self.big.open_next = true;
+                let sz = ids.first().map(|&id| self.world_bounds(id).size()).unwrap_or_default();
+                self.status = format!("{name} is in ({:.0} × {:.0} × {:.0} mm). Big print is open in the Inspector: Tidy up, choose solid or hollow, then Cut into pieces.", sz.x, sz.y, sz.z);
+            }
         }
     }
 
@@ -4944,6 +5051,9 @@ impl App {
                 if chip(ui, "★ My designs") {
                     self.lib_jump = Some("my".into());
                 }
+                if chip(ui, "Big objects") {
+                    self.lib_jump = Some("big".into());
+                }
                 for (cat, short) in LIB_SECTIONS {
                     if chip(ui, short) {
                         self.lib_jump = Some(cat.to_string());
@@ -4976,6 +5086,9 @@ impl App {
         let cols = ((ui.available_width() + 4.0) / 78.0).floor().max(2.0) as usize;
         let tile = Vec2::new((ui.available_width() - (cols as f32 - 1.0) * 4.0) / cols as f32, 76.0);
         let mut acts: Vec<LibAct> = vec![];
+        let mut big_add = false;
+        let mut big_pick: Option<(Option<usize>, Option<usize>)> = None;
+        let mut big_delete: Option<usize> = None;
         let jump = self.lib_jump.clone();
         let mut jumped = false;
         let mut do_jump = |ui: &mut egui::Ui, key: &str, r: &egui::Response| {
@@ -5087,6 +5200,82 @@ impl App {
             }
             ui.add_space(8.0);
 
+            // big objects: free samples and the user's own big scans
+            {
+                let (r, _) = {
+                    let w = ui.available_width();
+                    let row = ui.allocate_ui_with_layout(Vec2::new(w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(RichText::new("+ Add").size(11.0)).corner_radius(10.0)).on_hover_text("Add your own big scan or model (a zip, GLB, OBJ, PLY, STL or 3MF). It's copied here with its texture files, so the colour comes too.").clicked() {
+                            big_add = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(RichText::new("BIG OBJECTS").size(10.5).color(crate::theme::header()));
+                        });
+                    });
+                    (row.response, ())
+                };
+                do_jump(ui, "big", &r);
+                if self.big_thumbs.is_empty() {
+                    for b in crate::bigobjects::BUILTIN {
+                        let img = image::load_from_memory(b.thumb).map(|i| i.to_rgba8()).ok();
+                        let ci = img.map(|i| egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i)).unwrap_or_else(|| egui::ColorImage::new([4, 4], vec![Color32::GRAY; 16]));
+                        self.big_thumbs.push(ui.ctx().load_texture(format!("big-{}", b.key), ci, egui::TextureOptions::LINEAR));
+                    }
+                }
+                if self.big_items.is_none() {
+                    let items = crate::bigobjects::list()
+                        .into_iter()
+                        .map(|it| {
+                            let tex = image::open(it.thumb_path()).ok().map(|i| i.to_rgba8()).map(|i| ui.ctx().load_texture(format!("bigu-{}", it.name), egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR));
+                            (it, tex)
+                        })
+                        .collect();
+                    self.big_items = Some(items);
+                }
+                let busy = self.big_load.is_some();
+                let items = self.big_items.clone().unwrap_or_default();
+                let fallback = self.big_thumbs.first().map(|t| t.id());
+                egui::Grid::new("bigobj").num_columns(cols).spacing([4.0, 4.0]).show(ui, |ui| {
+                    let mut n = 0;
+                    for (k, (it, tex)) in items.iter().enumerate() {
+                        let tid = tex.as_ref().map(|t| t.id()).or(fallback).unwrap();
+                        let r = lib_tile(ui, tile, tid, &it.name, true).on_hover_text(format!("{} — your big object. Click to add it, then use Big print to cut it into pieces. Right-click to remove it.", it.name));
+                        if r.clicked() && !busy {
+                            big_pick = Some((None, Some(k)));
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Remove from Big objects").clicked() {
+                                big_delete = Some(k);
+                                ui.close();
+                            }
+                        });
+                        n += 1;
+                        if n % cols == 0 {
+                            ui.end_row();
+                        }
+                    }
+                    for (i, b) in crate::bigobjects::BUILTIN.iter().enumerate() {
+                        let have = crate::bigobjects::builtin_cached(i).is_some();
+                        let tip = format!("{} — free sample to try Big print with, set to {:.0} mm ({:.0} in). {}{}", b.name, b.size_mm, b.size_mm / 25.4, b.credit, if have { "" } else { ". Downloads the first time you use it." });
+                        let r = lib_tile(ui, tile, self.big_thumbs[i].id(), b.name, true).on_hover_text(tip);
+                        if r.clicked() && !busy {
+                            big_pick = Some((Some(i), None));
+                        }
+                        n += 1;
+                        if n % cols == 0 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                if let Some(l) = &self.big_load {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(&l.what).small());
+                    });
+                }
+                ui.add_space(8.0);
+            }
+
             // built-in sections: one row each until opened
             for (cat, _) in LIB_SECTIONS {
                 let items: Vec<LibItem> = LIBRARY.iter().enumerate().filter(|(_, x)| x.category == *cat).map(|(i, _)| LibItem::Lib(i)).collect();
@@ -5109,6 +5298,21 @@ impl App {
         }
         if jumped {
             self.lib_jump = None;
+        }
+        if big_add {
+            self.big_add();
+        }
+        if let Some(k) = big_delete {
+            if let Some((it, _)) = self.big_items.as_ref().and_then(|v| v.get(k)).cloned() {
+                match crate::bigobjects::delete(&it) {
+                    Ok(()) => self.status = format!("Removed {} from Big objects.", it.name),
+                    Err(e) => self.status = format!("Couldn't remove it: {e}"),
+                }
+                self.big_items = None;
+            }
+        }
+        if let Some((builtin, user)) = big_pick {
+            self.big_open(builtin, user);
         }
 
         // carry out what was clicked
@@ -5729,7 +5933,8 @@ impl App {
                     });
                 }
             }
-            let big_open = egui::CollapsingHeader::new("Big print — cut into pieces").id_salt("big_hdr").show(ui, |ui| {
+            let force = if std::mem::take(&mut self.big.open_next) { Some(true) } else { None };
+            let big_open = egui::CollapsingHeader::new("Big print — cut into pieces").id_salt("big_hdr").open(force).show(ui, |ui| {
                 self.big_print_section(ui, o.id, wb);
             });
             if big_open.body_returned.is_some() {
@@ -7822,6 +8027,10 @@ impl eframe::App for App {
         }
         self.poll_check();
         self.poll_big();
+        self.poll_big_load();
+        if self.big_load.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if self.big.job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
@@ -7994,12 +8203,24 @@ struct BigPrint {
     job: Option<BigJob>,
     /// object whose cut planes are drawn this frame
     preview: Option<u64>,
+    /// open the Big print section next time it's drawn
+    open_next: bool,
 }
 
 impl Default for BigPrint {
     fn default() -> Self {
-        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None }
+        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
     }
+}
+
+/// A big object being downloaded / read in the background.
+struct BigLoad {
+    what: String,
+    rx: mpsc::Receiver<Result<io::ImportResult, String>>,
+    /// longest side to scale to, for the samples
+    size_mm: Option<f64>,
+    /// the user's item, to save a thumbnail for once it's in
+    item: Option<crate::bigobjects::Item>,
 }
 
 struct BigJob {

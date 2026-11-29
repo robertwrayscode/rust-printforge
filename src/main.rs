@@ -32,6 +32,7 @@ pub mod supports;
 pub mod bigprint;
 pub mod scancolor;
 pub mod shell;
+pub mod bigobjects;
 pub mod settings;
 pub mod history;
 pub mod imaging;

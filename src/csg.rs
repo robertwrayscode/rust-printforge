@@ -115,6 +115,21 @@ pub fn combine(solids: &[Mesh], holes: &[Mesh]) -> CsgResult {
     CsgResult { mesh: out, warnings }
 }
 
+/// `base` minus (`a` minus the union of `b`), worked out in one go so the middle result
+/// never has to be turned back into a mesh (which can trip up the next step).
+pub fn minus_difference(base: &Mesh, a: &Mesh, b: &[Mesh]) -> Result<Mesh, String> {
+    let mb = to_manifold(base, None)?;
+    let mut cav = to_manifold(a, Some(HOLE_TAG))?;
+    for h in b.iter().filter(|h| !h.tris.is_empty()) {
+        let hm = to_manifold(h, Some(HOLE_TAG))?;
+        cav = compute_boolean(&cav, &hm, OpType::Subtract).map_err(|e| e.to_string())?;
+    }
+    let r = compute_boolean(&mb, &cav, OpType::Subtract).map_err(|e| e.to_string())?;
+    let mut out = from_manifold(&r);
+    recolor_hole_faces(&mut out);
+    Ok(out)
+}
+
 /// Faces that came from hole cutters (tag 254) adopt the colour of adjacent solid faces.
 fn recolor_hole_faces(m: &mut Mesh) {
     if !m.colors.contains(&254) {

@@ -2,6 +2,21 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.23.0 — 2026-11-29
+- **Big objects** shelf in the Shapes panel (and a "Big objects" shortcut):
+  - Free CC0 sample models to try Big print with: a giant avocado, a barramundi fish, a
+    water bottle and a street lantern (Khronos glTF sample models). They download the first
+    time you click them, come in with their colours, are set to a big size and open Big
+    print ready to cut.
+  - **+ Add** your own big scans or models (a zip straight from a museum site, GLB, OBJ, PLY,
+    STL or 3MF). They're copied into the Big objects folder with their texture files, get a
+    thumbnail, and open with one click from then on. Right-click to remove one.
+- **Tidy up joins overlapping parts** into one solid (e.g. a pit inside an avocado, a cap on
+  a bottle), so they aren't printed twice inside each other.
+- Models whose vertices are split along texture seams (most game and museum models) are
+  joined up on import, so they come in as one closed surface.
+- Thick walls at the joins work on more models (the skin is now made in a single step).
+
 ## 1.22.0 — 2026-11-29
 - **GLB / glTF import**, as museums (Smithsonian 3D, Sketchfab) share scans: geometry from
   every mesh in the scene, converted from metres/Y-up to millimetres/Z-up, with its colour

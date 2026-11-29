@@ -248,12 +248,51 @@ pub fn map_to_filaments(pal: &Palette, filaments: &mut Vec<crate::scene::Filamen
         .collect()
 }
 
+/// Merge vertices at the same spot without dropping or reordering any triangle, so per-
+/// triangle colour data still lines up. Vertex colours follow the first vertex at each spot.
+fn weld_keeping_faces(m: &Mesh, src: &Source) -> (Mesh, Source) {
+    let eps = (m.bounds().size().length() * 1e-7).max(1e-7);
+    let inv = 1.0 / eps;
+    let mut map: std::collections::HashMap<(i64, i64, i64), u32> = std::collections::HashMap::new();
+    let mut remap = vec![0u32; m.verts.len()];
+    let mut out = Mesh::new();
+    let mut vc: Vec<[f32; 3]> = vec![];
+    for (i, v) in m.verts.iter().enumerate() {
+        let key = ((v.x * inv).round() as i64, (v.y * inv).round() as i64, (v.z * inv).round() as i64);
+        let id = *map.entry(key).or_insert_with(|| {
+            out.verts.push(*v);
+            if let Some(c) = &src.vert_rgb {
+                vc.push(c.get(i).copied().unwrap_or([0.8, 0.8, 0.8]));
+            }
+            (out.verts.len() - 1) as u32
+        });
+        remap[i] = id;
+    }
+    out.tris = m.tris.iter().map(|t| [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]]).collect();
+    out.colors = m.colors.clone();
+    let mut s = src.clone();
+    if s.vert_rgb.is_some() {
+        s.vert_rgb = Some(vc);
+    }
+    (out, s)
+}
+
 /// Bake, reduce to `k` colours and match filaments, ready to put in the scene.
 pub fn import(mesh: &Mesh, src: &Source, k: usize, filaments: &mut Vec<crate::scene::Filament>) -> (Mesh, ScanColours) {
     let n = mesh.tris.len();
     let sharpen = n < 500_000;
     let budget = (n * 4).clamp(200_000, 1_500_000);
-    let baked = bake(mesh, src, sharpen, budget);
+    // models from games and museums split their vertices along texture seams; join them so
+    // the surface is one closed piece (needed for sharpening, cutting and printing)
+    let (wm, wsrc) = weld_keeping_faces(mesh, src);
+    let mut baked = bake(&wm, &wsrc, sharpen, budget);
+    let keep: Vec<usize> = (0..baked.mesh.tris.len()).filter(|&t| { let tr = baked.mesh.tris[t]; tr[0] != tr[1] && tr[1] != tr[2] && tr[0] != tr[2] }).collect();
+    if keep.len() < baked.mesh.tris.len() {
+        baked.mesh.tris = keep.iter().map(|&t| baked.mesh.tris[t]).collect();
+        baked.mesh.colors = keep.iter().map(|&t| baked.mesh.colors[t]).collect();
+        baked.rgb = keep.iter().map(|&t| baked.rgb[t]).collect();
+        baked.mesh.compact();
+    }
     let palette = reduce(&baked, k);
     let map = map_to_filaments(&palette, filaments);
     let sc = ScanColours { baked, palette, map };

@@ -22,6 +22,8 @@ pub struct CleanReport {
     pub tris_after: usize,
     pub scraps_removed: usize,
     pub holes_filled: usize,
+    /// overlapping pieces joined into one
+    pub parts_joined: usize,
     pub closed: bool,
 }
 
@@ -59,6 +61,45 @@ pub fn clean(m: &Mesh, o: &CleanOptions) -> (Mesh, CleanReport) {
     }
     if o.fill_holes {
         rep.holes_filled = fill_holes(&mut m);
+    }
+    // models made of several overlapping pieces (a pit inside an avocado, a cap on a bottle)
+    // are joined into one solid, so the inside of one isn't counted or printed twice
+    {
+        let (comp, n) = m.components();
+        if n > 1 && n < 400 {
+            let mut parts: Vec<Mesh> = (0..n).map(|_| Mesh::new()).collect();
+            let mut maps: Vec<std::collections::HashMap<u32, u32>> = vec![Default::default(); n];
+            for (t, &c) in comp.iter().enumerate() {
+                let c = c as usize;
+                let tri = m.tris[t];
+                let mut nt = [0u32; 3];
+                for k in 0..3 {
+                    let v = tri[k];
+                    let part = &mut parts[c];
+                    nt[k] = *maps[c].entry(v).or_insert_with(|| part.add_vert(m.verts[v as usize]));
+                }
+                parts[c].add_tri(nt[0], nt[1], nt[2]);
+                *parts[c].colors.last_mut().unwrap() = m.colors[t];
+            }
+            let closed: Vec<Mesh> = parts.iter().filter(|p| crate::tools::is_closed(p) && p.volume().abs() > 1e-9).cloned().map(|mut p| {
+                if p.volume() < 0.0 {
+                    crate::shapes::orient_outward(&mut p);
+                }
+                p
+            }).collect();
+            if closed.len() > 1 {
+                let r = crate::csg::combine(&closed, &[]);
+                if r.warnings.is_empty() && !r.mesh.tris.is_empty() {
+                    // keep any open bits that couldn't take part as they were
+                    let mut joined = r.mesh;
+                    for p in parts.iter().filter(|p| !crate::tools::is_closed(p)) {
+                        joined.append(p);
+                    }
+                    rep.parts_joined = closed.len();
+                    m = joined;
+                }
+            }
+        }
     }
     if o.target_tris > 0 && m.tris.len() > o.target_tris {
         let before = m.clone();

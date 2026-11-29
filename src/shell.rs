@@ -377,15 +377,10 @@ pub fn shell_with_rims(m: &Mesh, t: f64, rim_t: f64, rim_half: f64, planes: &[(u
     // for the thick rim: thin − (band − thick). Only differences, which the CSG handles best.
     let band = crate::csg::combine(&slabs, &[]).mesh;
     let shallow = if thick.tris.is_empty() { band } else { crate::csg::combine(&[band], &[thick]).mesh };
-    let cavity = crate::csg::combine(&[thin], &[shallow]).mesh;
-    if cavity.tris.is_empty() {
-        return Ok(m.clone());
+    match crate::csg::minus_difference(m, &thin, &[shallow]) {
+        Ok(r) if !r.tris.is_empty() => Ok(r),
+        _ => shell(m, t),
     }
-    let r = crate::csg::combine(&[m.clone()], &[cavity]);
-    if r.mesh.tris.is_empty() {
-        return Err("Couldn't make the skin. Try Tidy up first, or a thicker skin.".into());
-    }
-    Ok(r.mesh)
 }
 
 #[cfg(test)]
