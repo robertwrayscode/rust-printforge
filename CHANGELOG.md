@@ -2,6 +2,11 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.14.1 — 2026-11-28
+- **Paint brush stays inside edges** (on by default): the brush stops at sharp edges and
+  corners, so colour doesn't spill out of a dimple, over a rim or round a corner — e.g. one
+  click fills a dice pip cleanly. Untick "Stay inside edges" to paint across them.
+
 ## 1.14.0 — 2026-11-28
 - **Auto-orient** (Inspector): turns a part to print with the fewest supports and the most
   on the plate.

@@ -305,6 +305,8 @@ pub struct App {
     // painting
     paint_slot: u8,
     brush_mm: f64,
+    /// brush stops at sharp edges, so paint doesn't spill over corners and rims
+    paint_edges: bool,
     fill_angle: f64,
     erase: bool,
     refine_mm: f64,
@@ -447,6 +449,7 @@ impl App {
             hover: None,
             paint_slot: 2,
             brush_mm: 2.0,
+            paint_edges: true,
             fill_angle: 30.0,
             erase: false,
             refine_mm: 1.0,
@@ -3958,14 +3961,49 @@ impl App {
             let refined = m.refine_near(lp, r + target, target, 2_500_000);
             let mut out = refined;
             let mut any = false;
-            for t in 0..out.tris.len() {
+            let in_brush = |out: &crate::mesh::Mesh, t: usize| {
                 let [a, b, c] = out.tri_points(t);
                 let cen = (a + b + c) / 3.0;
-                if cen.distance(lp) <= r || crate::mesh::closest_on_tri(lp, a, b, c).distance(lp) <= r * 0.35 {
-                    if out.colors[t] != value {
-                        out.colors[t] = value;
-                        any = true;
+                cen.distance(lp) <= r || crate::mesh::closest_on_tri(lp, a, b, c).distance(lp) <= r * 0.35
+            };
+            let mut hit_tris: Vec<usize> = vec![];
+            if self.paint_edges {
+                // start from the triangle under the pointer and spread only across gentle
+                // edges, so a sharp rim or corner stops the paint
+                let near: Vec<usize> = (0..out.tris.len()).filter(|&t| in_brush(&out, t)).collect();
+                if let Some(&start) = near.iter().min_by(|&&a, &&b| {
+                    let [p, q, s] = out.tri_points(a);
+                    let [p2, q2, s2] = out.tri_points(b);
+                    crate::mesh::closest_on_tri(lp, p, q, s).distance(lp).total_cmp(&crate::mesh::closest_on_tri(lp, p2, q2, s2).distance(lp))
+                }) {
+                    let nb = out.tri_neighbors();
+                    let lim = 35f64.to_radians().cos();
+                    let mut seen = std::collections::HashSet::new();
+                    let mut stack = vec![start];
+                    seen.insert(start);
+                    while let Some(t) = stack.pop() {
+                        hit_tris.push(t);
+                        let (nt, _) = out.tri_normal_area(t);
+                        for &x in &nb[t] {
+                            let x = x as usize;
+                            if x == u32::MAX as usize || seen.contains(&x) || !in_brush(&out, x) {
+                                continue;
+                            }
+                            let (nx, _) = out.tri_normal_area(x);
+                            if nx.dot(nt) >= lim {
+                                seen.insert(x);
+                                stack.push(x);
+                            }
+                        }
                     }
+                }
+            } else {
+                hit_tris = (0..out.tris.len()).filter(|&t| in_brush(&out, t)).collect();
+            }
+            for t in hit_tris {
+                if out.colors[t] != value {
+                    out.colors[t] = value;
+                    any = true;
                 }
             }
             if any || out.tris.len() != n {
@@ -4678,6 +4716,7 @@ impl App {
         ui.checkbox(&mut self.erase, "Eraser (back to object colour)");
         if self.tool == Tool::Paint {
             ui.add(egui::Slider::new(&mut self.brush_mm, 0.2..=30.0).text("brush radius (mm)").logarithmic(true));
+            ui.checkbox(&mut self.paint_edges, "Stay inside edges").on_hover_text("The brush stops at sharp edges and corners, so colour doesn't spill out of a dimple, over a rim or round a corner. Turn off to paint across them.");
         } else {
             ui.add(egui::Slider::new(&mut self.fill_angle, 1.0..=180.0).text("edge angle limit (°)"));
             ui.label(RichText::new("Fill spreads across faces until it meets an edge sharper than this. 180° = whole connected part.").small().weak());
