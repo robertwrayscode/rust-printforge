@@ -15,8 +15,91 @@ pub struct MyPart {
     pub saved: String,
     pub filaments: Vec<Filament>,
     pub objects: Vec<Object>,
+    /// the user's own category this part is filed in ("" = not sorted yet)
+    #[serde(default)]
+    pub category: String,
     #[serde(skip)]
     pub path: PathBuf,
+}
+
+/// One of the user's own categories in the Shapes panel. Saved parts say which category
+/// they're in themselves; built-in library parts can be pinned here too (by name).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Default)]
+pub struct Category {
+    pub name: String,
+    #[serde(default)]
+    pub builtins: Vec<String>,
+}
+
+pub fn categories() -> Vec<Category> {
+    crate::settings::get("my_categories").first().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+}
+
+pub fn store_categories(c: &[Category]) {
+    crate::settings::set("my_categories", &[serde_json::to_string(c).unwrap_or_else(|_| "[]".into())]);
+}
+
+/// Add a category (a name that's already there is kept as is). Returns the name used.
+pub fn add_category(name: &str) -> Option<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let mut c = categories();
+    if let Some(e) = c.iter().find(|c| c.name.eq_ignore_ascii_case(&name)) {
+        return Some(e.name.clone());
+    }
+    c.push(Category { name: name.clone(), builtins: vec![] });
+    store_categories(&c);
+    Some(name)
+}
+
+/// Move a saved part into a category ("" = Unsorted).
+pub fn set_category(part: &MyPart, cat: &str) -> Result<(), String> {
+    let mut p = part.clone();
+    p.category = cat.to_string();
+    save(&p).map(|_| ())
+}
+
+pub fn rename_category(old: &str, new: &str) -> Result<(), String> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err("The name can't be empty.".into());
+    }
+    let mut c = categories();
+    if c.iter().any(|c| c.name != old && c.name.eq_ignore_ascii_case(new)) {
+        return Err(format!("There's already a category called {new}."));
+    }
+    for k in c.iter_mut().filter(|k| k.name == old) {
+        k.name = new.to_string();
+    }
+    store_categories(&c);
+    for p in list().iter().filter(|p| p.category == old) {
+        set_category(p, new)?;
+    }
+    Ok(())
+}
+
+/// Remove a category. Saved parts in it are kept and go back to Unsorted.
+pub fn delete_category(name: &str) {
+    let mut c = categories();
+    c.retain(|k| k.name != name);
+    store_categories(&c);
+    for p in list().iter().filter(|p| p.category == name) {
+        let _ = set_category(p, "");
+    }
+}
+
+/// Pin (or un-pin) a built-in library part in a category.
+pub fn pin_builtin(cat: &str, shape: &str, on: bool) {
+    let mut c = categories();
+    if let Some(k) = c.iter_mut().find(|k| k.name == cat) {
+        k.builtins.retain(|b| b != shape);
+        if on {
+            k.builtins.push(shape.to_string());
+        }
+    }
+    store_categories(&c);
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -125,7 +208,7 @@ mod tests {
         let fils = crate::scene::default_filaments();
         let mut red = fils[2].clone();
         red.color = [200, 20, 30];
-        let part = MyPart { name: "x".into(), saved: String::new(), filaments: vec![fils[0].clone(), red], objects: vec![], path: PathBuf::new() };
+        let part = MyPart { name: "x".into(), saved: String::new(), filaments: vec![fils[0].clone(), red], objects: vec![], category: String::new(), path: PathBuf::new() };
         let m = color_map(&part, &fils);
         assert_eq!(m[0], 0);
         assert_eq!(fils[m[1] as usize].name, fils[2].name);

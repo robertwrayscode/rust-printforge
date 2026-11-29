@@ -2,6 +2,22 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.17.0 — 2026-11-28
+- **Tidier Shapes library**:
+  - Each section shows one row; "Show all" (or "+ N more") opens the rest, and it remembers.
+  - **Search box** at the top finds parts from every section, your own designs included.
+  - **Section shortcuts** (Basic, Holiday, Hardware…) jump straight to a section. The search
+    and shortcuts stay at the top while the list scrolls.
+  - **Recently used** row with the last parts you added.
+  - Widen the panel to get more columns.
+- **Your own categories** under ★ My designs:
+  - "+ New category" (e.g. Christmas, Home lab, Gifts); right-click a heading to rename or
+    delete it (your designs are kept and go back to Unsorted).
+  - Pick the category when you save to My Parts, drag a design onto a heading to move it, or
+    right-click → Move to.
+  - Add built-in parts too: right-click any part → Add to my category, or drag it onto a
+    heading. Right-click → Remove from … takes it out again.
+
 ## 1.16.0 — 2026-11-28
 - **Support preview**: the Overhangs view now draws faint columns where the slicer will
   roughly put supports, and says how many there are. Red columns stand on the part itself and

@@ -398,6 +398,22 @@ pub struct App {
     save_part: Option<String>,
     /// (part index, new name) while renaming
     rename_part: Option<(usize, String)>,
+    /// category chosen in the "Save to My Parts" window
+    save_part_cat: String,
+    /// Shapes panel: search text, which sections are open, a section to scroll to
+    lib_search: String,
+    lib_open: std::collections::HashSet<String>,
+    lib_jump: Option<String>,
+    /// last parts added from the panel ("lib:<name>" / "my:<name>")
+    recent_shapes: Vec<String>,
+    /// the user's own categories (loaded on first use)
+    my_cats: Option<Vec<crate::my_parts::Category>>,
+    /// "New category" window: (name being typed, what to do with it)
+    new_cat: Option<(String, NewCatThen)>,
+    /// (old name, new name) while renaming a category
+    rename_cat: Option<(String, String)>,
+    /// category waiting for "are you sure?"
+    delete_cat: Option<String>,
     edits: u64,
     saved_edits: u64,
     confirm_discard: Option<PendingAction>,
@@ -527,6 +543,15 @@ impl App {
             ghost: None,
             save_part: None,
             rename_part: None,
+            save_part_cat: String::new(),
+            lib_search: String::new(),
+            lib_open: crate::settings::get("lib_toggled").into_iter().collect(),
+            lib_jump: None,
+            recent_shapes: crate::settings::get("recent_shapes"),
+            my_cats: None,
+            new_cat: None,
+            rename_cat: None,
+            delete_cat: None,
             edits: 0,
             saved_edits: 0,
             confirm_discard: None,
@@ -1237,7 +1262,7 @@ impl App {
     }
 
     /// Save the selection as a reusable part.
-    fn save_selection_as_part(&mut self, name: &str) {
+    fn save_selection_as_part(&mut self, name: &str, category: &str) {
         let b = self.selection_bounds();
         if b.is_empty() {
             return;
@@ -1257,7 +1282,7 @@ impl App {
             crate::scene::map_colors(o, &|c| used.iter().position(|u| *u == c).unwrap_or(0) as u8);
         }
         let filaments = used.iter().map(|c| self.doc.filaments[*c as usize].clone()).collect();
-        let part = crate::my_parts::MyPart { name: name.trim().to_string(), saved: String::new(), filaments, objects, path: Default::default() };
+        let part = crate::my_parts::MyPart { name: name.trim().to_string(), saved: String::new(), filaments, objects, category: category.to_string(), path: Default::default() };
         match crate::my_parts::save(&part) {
             Ok(_) => {
                 self.status = format!("Saved \"{}\" to My Parts — it's at the top of the Shapes panel.", part.name);
@@ -1297,6 +1322,7 @@ impl App {
     }
 
     fn my_parts_windows(&mut self, ctx: &egui::Context) {
+        let mut new_cat_for_save = false;
         if let Some(name) = &mut self.save_part {
             let mut open = true;
             let mut go = false;
@@ -1307,6 +1333,20 @@ impl App {
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     go = true;
                 }
+                let cats: Vec<String> = crate::my_parts::categories().into_iter().map(|c| c.name).collect();
+                ui.horizontal(|ui| {
+                    ui.label("Category");
+                    let shown = if self.save_part_cat.is_empty() { "Unsorted".to_string() } else { self.save_part_cat.clone() };
+                    egui::ComboBox::from_id_salt("save_cat").selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.save_part_cat, String::new(), "Unsorted");
+                        for c in &cats {
+                            ui.selectable_value(&mut self.save_part_cat, c.clone(), c);
+                        }
+                    });
+                    if ui.small_button("+ New…").on_hover_text("Make a new category for this part").clicked() {
+                        new_cat_for_save = true;
+                    }
+                });
                 ui.label(RichText::new("Saves the selected parts with their colours and settings. A part with the same name is replaced.").small().weak());
                 if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(RichText::new("Save").strong())).clicked() {
                     go = true;
@@ -1315,11 +1355,16 @@ impl App {
             if go && !name.trim().is_empty() {
                 let n = name.clone();
                 self.save_part = None;
-                self.save_selection_as_part(&n);
+                let c = self.save_part_cat.clone();
+                self.save_selection_as_part(&n, &c);
             } else if !open {
                 self.save_part = None;
             }
         }
+        if new_cat_for_save {
+            self.new_cat = Some((String::new(), NewCatThen::ForSave));
+        }
+        self.category_windows(ctx);
         if let Some((idx, name)) = &mut self.rename_part {
             let mut open = true;
             let mut go = false;
@@ -4371,122 +4416,457 @@ impl App {
         ui.add_space(2.0);
     }
 
-    fn left_panel(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            crate::theme::section(ui, "Shapes");
-            ui.label(RichText::new("Click to add, or drag onto the plate or another object. Make any shape a Hole to cut with it.").small().weak());
-            if self.thumbs.is_empty() {
-                for i in 0..LIBRARY.len() {
-                    let img = egui::ColorImage::from_rgba_premultiplied([crate::thumbs::THUMB, crate::thumbs::THUMB], &crate::thumbs::render(i));
-                    self.thumbs.push(ui.ctx().load_texture(format!("shape-thumb-{i}"), img, egui::TextureOptions::LINEAR));
+    fn note_recent(&mut self, key: String) {
+        self.recent_shapes.retain(|k| *k != key);
+        self.recent_shapes.insert(0, key);
+        self.recent_shapes.truncate(8);
+        crate::settings::set("recent_shapes", &self.recent_shapes);
+    }
+
+    fn lib_item_name(&self, it: LibItem) -> String {
+        match it {
+            LibItem::Lib(i) => LIBRARY[i].name.to_string(),
+            LibItem::My(k) => self.my_parts.as_ref().and_then(|v| v.get(k)).map(|(p, _)| p.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Draw tiles in a grid, adding right-click menus; `in_cat` is the user's category the
+    /// grid belongs to (for "Remove from …").
+    fn lib_grid(&self, ui: &mut egui::Ui, id: &str, items: &[LibItem], cols: usize, tile: Vec2, in_cat: Option<&str>, cats: &[String], acts: &mut Vec<LibAct>) {
+        let ghosting = self.ghost.is_some();
+        egui::Grid::new(("libgrid", id)).num_columns(cols).spacing([4.0, 4.0]).show(ui, |ui| {
+            for (n, it) in items.iter().enumerate() {
+                let name = self.lib_item_name(*it);
+                let tex = match *it {
+                    LibItem::Lib(i) => self.thumbs[i].id(),
+                    LibItem::My(k) => match self.my_parts.as_ref().and_then(|v| v.get(k)) {
+                        Some((_, t)) => t.id(),
+                        None => continue,
+                    },
+                };
+                let r = lib_tile(ui, tile, tex, &name, ghosting);
+                match *it {
+                    LibItem::Lib(i) => {
+                        let r = r.on_hover_text(format!("{name} — click to add, or drag onto the plate or another part. Right-click to put it in one of your categories."));
+                        if r.clicked() {
+                            acts.push(LibAct::Add(*it));
+                        }
+                        if r.drag_started() || r.dragged() {
+                            r.dnd_set_drag_payload(i);
+                        }
+                        r.context_menu(|ui| {
+                            if let Some(c) = in_cat {
+                                if ui.button(format!("Remove from {c}")).clicked() {
+                                    acts.push(LibAct::Pin(c.to_string(), i, false));
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
+                            ui.menu_button("Add to my category", |ui| {
+                                for c in cats {
+                                    if ui.button(c).clicked() {
+                                        acts.push(LibAct::Pin(c.clone(), i, true));
+                                        ui.close();
+                                    }
+                                }
+                                if !cats.is_empty() {
+                                    ui.separator();
+                                }
+                                if ui.button("New category…").clicked() {
+                                    acts.push(LibAct::NewCat(NewCatThen::Pin(i)));
+                                    ui.close();
+                                }
+                            });
+                        });
+                    }
+                    LibItem::My(k) => {
+                        let saved = self.my_parts.as_ref().and_then(|v| v.get(k)).map(|(p, _)| p.saved.clone()).unwrap_or_default();
+                        let r = r.on_hover_text(format!("{name} — saved {saved}. Click or drag onto the plate to add. Drag onto a category heading to move it; right-click for more."));
+                        if r.clicked() {
+                            acts.push(LibAct::Add(*it));
+                        }
+                        if r.drag_started() || r.dragged() {
+                            r.dnd_set_drag_payload(MyPartDrag(k));
+                        }
+                        r.context_menu(|ui| {
+                            ui.menu_button("Move to", |ui| {
+                                for c in cats {
+                                    if in_cat != Some(c.as_str()) && ui.button(c).clicked() {
+                                        acts.push(LibAct::MovePart(k, c.clone()));
+                                        ui.close();
+                                    }
+                                }
+                                if in_cat.is_some() && ui.button("Unsorted").clicked() {
+                                    acts.push(LibAct::MovePart(k, String::new()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("New category…").clicked() {
+                                    acts.push(LibAct::NewCat(NewCatThen::Move(k)));
+                                    ui.close();
+                                }
+                            });
+                            if ui.button("Rename…").clicked() {
+                                acts.push(LibAct::RenamePart(k));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Delete from My Parts").clicked() {
+                                acts.push(LibAct::DeletePart(k));
+                                ui.close();
+                            }
+                        });
+                    }
+                }
+                if (n + 1) % cols == 0 {
+                    ui.end_row();
                 }
             }
-            let cols = ((ui.available_width() / 74.0).floor() as usize).max(2);
-            let tile = Vec2::new((ui.available_width() - (cols as f32 - 1.0) * 4.0) / cols as f32, 74.0);
-            if self.my_parts.is_none() {
-                self.load_my_parts(ui.ctx());
+        });
+    }
+
+    /// Search box and section shortcuts, kept above the scrolling list.
+    fn shapes_header(&mut self, ui: &mut egui::Ui) {
+        crate::theme::section(ui, "Shapes");
+        // search
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - if self.lib_search.is_empty() { 0.0 } else { 26.0 };
+            ui.add(egui::TextEdit::singleline(&mut self.lib_search).hint_text("🔍  Search parts…").desired_width(w));
+            if !self.lib_search.is_empty() && ui.small_button("✕").on_hover_text("Clear the search").clicked() {
+                self.lib_search.clear();
             }
-            let mut add_part = None;
-            let mut delete_part = None;
-            ui.label(RichText::new("MY PARTS").size(10.5).strong().color(crate::theme::header()));
-            let parts = self.my_parts.as_ref().map(|v| v.len()).unwrap_or(0);
-            if parts == 0 {
-                ui.label(RichText::new("Select something you made and click ★ Save to My Parts in the Inspector to reuse it in any design.").small().weak());
-            }
-            egui::Grid::new("my_parts_grid").num_columns(cols).spacing([4.0, 4.0]).show(ui, |ui| {
-                for k in 0..parts {
-                    let (name, tex, saved) = {
-                        let (p, t) = &self.my_parts.as_ref().unwrap()[k];
-                        (p.name.clone(), t.id(), p.saved.clone())
-                    };
-                    let (rect, r) = ui.allocate_exact_size(tile, Sense::click_and_drag());
-                    let bg = if r.hovered() || r.dragged() { crate::theme::tile_hover() } else { crate::theme::tile_bg() };
-                    ui.painter().rect_filled(rect, 6.0, bg);
-                    if r.hovered() {
-                        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, crate::theme::accent()), egui::StrokeKind::Inside);
-                    }
-                    if r.dragged() && self.ghost.is_none() {
-                        if let Some(p) = ui.ctx().pointer_hover_pos() {
-                            let layer = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd")));
-                            layer.image(tex, Rect::from_center_size(p + Vec2::new(4.0, 4.0), Vec2::splat(44.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(200));
-                        }
-                    }
-                    let img_rect = Rect::from_center_size(rect.center() - Vec2::new(0.0, 8.0), Vec2::splat(50.0));
-                    ui.painter().image(tex, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    let label: String = if name.chars().count() > 13 { name.chars().take(12).collect::<String>() + "…" } else { name.clone() };
-                    ui.painter().text(Pos2::new(rect.center().x, rect.bottom() - 9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), crate::theme::tile_text());
-                    let r = r.on_hover_text(format!("{name} — saved {saved}. Click or drag onto the plate to add; right-click to rename or delete."));
-                    if r.clicked() {
-                        add_part = Some(k);
-                    }
-                    if r.drag_started() || r.dragged() {
-                        r.dnd_set_drag_payload(MyPartDrag(k));
-                    }
-                    r.context_menu(|ui| {
-                        if ui.button("Rename…").clicked() {
-                            self.rename_part = Some((k, name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("Delete from My Parts").clicked() {
-                            delete_part = Some(k);
-                            ui.close();
-                        }
-                    });
-                    if (k + 1) % cols == 0 {
-                        ui.end_row();
+        });
+        // quick-jump chips
+        if self.lib_search.trim().is_empty() {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                ui.spacing_mut().button_padding = Vec2::new(7.0, 1.0);
+                let chip = |ui: &mut egui::Ui, label: &str| -> bool {
+                    ui.add(egui::Button::new(RichText::new(label).size(11.0)).corner_radius(10.0).fill(crate::theme::tile_bg())).clicked()
+                };
+                if chip(ui, "★ My designs") {
+                    self.lib_jump = Some("my".into());
+                }
+                for (cat, short) in LIB_SECTIONS {
+                    if chip(ui, short) {
+                        self.lib_jump = Some(cat.to_string());
                     }
                 }
             });
-            if let Some(k) = add_part {
-                self.add_my_part(k);
+        }
+        ui.add_space(4.0);
+    }
+
+    fn shapes_library(&mut self, ui: &mut egui::Ui) {
+        if self.thumbs.is_empty() {
+            for i in 0..LIBRARY.len() {
+                let img = egui::ColorImage::from_rgba_premultiplied([crate::thumbs::THUMB, crate::thumbs::THUMB], &crate::thumbs::render(i));
+                self.thumbs.push(ui.ctx().load_texture(format!("shape-thumb-{i}"), img, egui::TextureOptions::LINEAR));
             }
-            if let Some(k) = delete_part {
-                if let Some((p, _)) = self.my_parts.as_ref().and_then(|v| v.get(k)) {
-                    crate::my_parts::delete(p);
-                    self.status = format!("Deleted {} from My Parts.", p.name);
+        }
+        if self.my_parts.is_none() {
+            self.load_my_parts(ui.ctx());
+        }
+        if self.my_cats.is_none() {
+            self.my_cats = Some(crate::my_parts::categories());
+        }
+        let cats: Vec<crate::my_parts::Category> = self.my_cats.clone().unwrap_or_default();
+        let cat_names: Vec<String> = cats.iter().map(|c| c.name.clone()).collect();
+        let parts: Vec<(String, String)> = self.my_parts.as_ref().map(|v| v.iter().map(|(p, _)| (p.name.clone(), p.category.clone())).collect()).unwrap_or_default();
+
+        let searching = !self.lib_search.trim().is_empty();
+        ui.add_space(4.0);
+        let cols = ((ui.available_width() + 4.0) / 78.0).floor().max(2.0) as usize;
+        let tile = Vec2::new((ui.available_width() - (cols as f32 - 1.0) * 4.0) / cols as f32, 76.0);
+        let mut acts: Vec<LibAct> = vec![];
+        let jump = self.lib_jump.clone();
+        let mut jumped = false;
+        let mut do_jump = |ui: &mut egui::Ui, key: &str, r: &egui::Response| {
+            if jump.as_deref() == Some(key) {
+                ui.scroll_to_rect(r.rect, Some(egui::Align::TOP));
+                jumped = true;
+            }
+        };
+
+        if searching {
+            let q = self.lib_search.trim().to_lowercase();
+            let mut items: Vec<LibItem> = parts.iter().enumerate().filter(|(_, (n, c))| n.to_lowercase().contains(&q) || c.to_lowercase().contains(&q)).map(|(k, _)| LibItem::My(k)).collect();
+            items.extend(LIBRARY.iter().enumerate().filter(|(_, x)| x.name.to_lowercase().contains(&q) || x.category.to_lowercase().contains(&q)).map(|(i, _)| LibItem::Lib(i)));
+            let (_, _) = lib_header(ui, "Results", items.len(), true, false, false);
+            if items.is_empty() {
+                ui.label(RichText::new("Nothing matches. Try another word, like hook, box or star.").small().weak());
+            }
+            self.lib_grid(ui, "search", &items, cols, tile, None, &cat_names, &mut acts);
+        } else {
+            // recently used
+            let recent: Vec<LibItem> = self
+                .recent_shapes
+                .iter()
+                .filter_map(|k| {
+                    if let Some(n) = k.strip_prefix("lib:") {
+                        LIBRARY.iter().position(|x| x.name == n).map(LibItem::Lib)
+                    } else {
+                        let n = k.strip_prefix("my:")?;
+                        parts.iter().position(|(p, _)| p == n).map(LibItem::My)
+                    }
+                })
+                .take(cols)
+                .collect();
+            if !recent.is_empty() {
+                lib_header(ui, "Recently used", recent.len(), true, false, false);
+                self.lib_grid(ui, "recent", &recent, cols, tile, None, &cat_names, &mut acts);
+                ui.add_space(6.0);
+            }
+
+            // the user's own designs and categories
+            let (r, _) = {
+                let w = ui.available_width();
+                let row = ui.allocate_ui_with_layout(Vec2::new(w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("+ New category").size(11.0)).corner_radius(10.0)).on_hover_text("Make your own section, e.g. Christmas, Home lab or Gifts").clicked() {
+                        acts.push(LibAct::NewCat(NewCatThen::Nothing));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("★ MY DESIGNS").size(10.5).strong().color(crate::theme::accent()));
+                    });
+                });
+                (row.response, ())
+            };
+            do_jump(ui, "my", &r);
+            if parts.is_empty() && cats.is_empty() {
+                ui.label(RichText::new("Select something you made and click ★ Save to My Parts in the Inspector to keep it here. Make categories like Christmas to sort your designs — you can add built-in parts to them too.").small().weak());
+            }
+            for c in &cats {
+                let mut items: Vec<LibItem> = parts.iter().enumerate().filter(|(_, (_, pc))| *pc == c.name).map(|(k, _)| LibItem::My(k)).collect();
+                items.extend(c.builtins.iter().filter_map(|b| LIBRARY.iter().position(|x| x.name == b).map(LibItem::Lib)));
+                let key = format!("my:{}", c.name);
+                let open = !self.lib_open.contains(&key); // your categories start open
+                let dragging = ui.ctx().dragged_id().is_some();
+                let (r, toggled) = lib_header(ui, &c.name, items.len(), open, items.len() > cols, false);
+                let hl = dragging && (r.dnd_hover_payload::<MyPartDrag>().is_some() || r.dnd_hover_payload::<usize>().is_some());
+                if hl {
+                    ui.painter().rect_stroke(r.rect, 5.0, Stroke::new(1.5, crate::theme::accent()), egui::StrokeKind::Inside);
                 }
+                if let Some(d) = r.dnd_release_payload::<MyPartDrag>() {
+                    acts.push(LibAct::MovePart(d.0, c.name.clone()));
+                }
+                if let Some(i) = r.dnd_release_payload::<usize>() {
+                    acts.push(LibAct::Pin(c.name.clone(), *i, true));
+                }
+                if toggled {
+                    acts.push(LibAct::Toggle(key.clone()));
+                }
+                let cname = c.name.clone();
+                r.on_hover_text("Drag a part here to put it in this category. Right-click to rename or delete.").context_menu(|ui| {
+                    if ui.button("Rename category…").clicked() {
+                        acts.push(LibAct::RenameCat(cname.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Delete category…").clicked() {
+                        acts.push(LibAct::DeleteCat(cname.clone()));
+                        ui.close();
+                    }
+                });
+                if items.is_empty() {
+                    ui.label(RichText::new("Empty — drag parts onto this heading, or right-click any part and choose Add to my category.").small().weak());
+                }
+                let shown = if open { &items[..] } else { &items[..items.len().min(cols)] };
+                self.lib_grid(ui, &key, shown, cols, tile, Some(&c.name), &cat_names, &mut acts);
+                ui.add_space(4.0);
+            }
+            let unsorted: Vec<LibItem> = parts.iter().enumerate().filter(|(_, (_, pc))| !cat_names.contains(pc)).map(|(k, _)| LibItem::My(k)).collect();
+            if !unsorted.is_empty() {
+                let key = "my:".to_string();
+                let open = !self.lib_open.contains(&key);
+                let title = if cats.is_empty() { "Saved parts" } else { "Unsorted" };
+                let (r, toggled) = lib_header(ui, title, unsorted.len(), open, unsorted.len() > cols, false);
+                if let Some(d) = r.dnd_release_payload::<MyPartDrag>() {
+                    acts.push(LibAct::MovePart(d.0, String::new()));
+                }
+                if toggled {
+                    acts.push(LibAct::Toggle(key.clone()));
+                }
+                let shown = if open { &unsorted[..] } else { &unsorted[..unsorted.len().min(cols)] };
+                self.lib_grid(ui, "unsorted", shown, cols, tile, None, &cat_names, &mut acts);
+            }
+            ui.add_space(8.0);
+
+            // built-in sections: one row each until opened
+            for (cat, _) in LIB_SECTIONS {
+                let items: Vec<LibItem> = LIBRARY.iter().enumerate().filter(|(_, x)| x.category == *cat).map(|(i, _)| LibItem::Lib(i)).collect();
+                let open = self.lib_open.contains(*cat);
+                let (r, toggled) = lib_header(ui, cat, items.len(), open, items.len() > cols, false);
+                do_jump(ui, cat, &r);
+                if toggled {
+                    acts.push(LibAct::Toggle(cat.to_string()));
+                }
+                let shown = if open { &items[..] } else { &items[..items.len().min(cols)] };
+                self.lib_grid(ui, cat, shown, cols, tile, None, &cat_names, &mut acts);
+                if !open && items.len() > cols {
+                    let more = items.len() - cols;
+                    if ui.add(egui::Label::new(RichText::new(format!("+ {more} more")).size(11.0).color(crate::theme::text_weak())).sense(Sense::click())).on_hover_text("Show the whole section").clicked() {
+                        acts.push(LibAct::Toggle(cat.to_string()));
+                    }
+                }
+                ui.add_space(4.0);
+            }
+        }
+        if jumped {
+            self.lib_jump = None;
+        }
+
+        // carry out what was clicked
+        let mut reload_parts = false;
+        let mut reload_cats = false;
+        for a in acts {
+            match a {
+                LibAct::Add(it) => {
+                    let key = match it {
+                        LibItem::Lib(i) => format!("lib:{}", LIBRARY[i].name),
+                        LibItem::My(k) => format!("my:{}", self.lib_item_name(LibItem::My(k))),
+                    };
+                    match it {
+                        LibItem::Lib(i) => self.add_shape(i),
+                        LibItem::My(k) => self.add_my_part(k),
+                    }
+                    self.note_recent(key);
+                }
+                LibAct::RenamePart(k) => {
+                    self.rename_part = Some((k, self.lib_item_name(LibItem::My(k))));
+                }
+                LibAct::DeletePart(k) => {
+                    if let Some((p, _)) = self.my_parts.as_ref().and_then(|v| v.get(k)) {
+                        crate::my_parts::delete(p);
+                        self.status = format!("Deleted {} from My Parts.", p.name);
+                    }
+                    reload_parts = true;
+                }
+                LibAct::MovePart(k, c) => {
+                    if let Some((p, _)) = self.my_parts.as_ref().and_then(|v| v.get(k)) {
+                        match crate::my_parts::set_category(p, &c) {
+                            Ok(()) => self.status = if c.is_empty() { format!("Moved {} to Unsorted.", p.name) } else { format!("Moved {} to {c}.", p.name) },
+                            Err(e) => self.status = format!("Couldn't move it: {e}"),
+                        }
+                    }
+                    reload_parts = true;
+                }
+                LibAct::Pin(c, i, on) => {
+                    crate::my_parts::pin_builtin(&c, LIBRARY[i].name, on);
+                    self.status = if on { format!("Added {} to {c}.", LIBRARY[i].name) } else { format!("Removed {} from {c}.", LIBRARY[i].name) };
+                    reload_cats = true;
+                }
+                LibAct::NewCat(then) => self.new_cat = Some((String::new(), then)),
+                LibAct::Toggle(k) => {
+                    if !self.lib_open.remove(&k) {
+                        self.lib_open.insert(k);
+                    }
+                    let v: Vec<String> = self.lib_open.iter().cloned().collect();
+                    crate::settings::set("lib_toggled", &v);
+                }
+                LibAct::RenameCat(c) => self.rename_cat = Some((c.clone(), c)),
+                LibAct::DeleteCat(c) => self.delete_cat = Some(c),
+            }
+        }
+        if reload_parts {
+            self.my_parts = None;
+        }
+        if reload_cats {
+            self.my_cats = None;
+        }
+    }
+
+    /// New / rename / delete category windows.
+    fn category_windows(&mut self, ctx: &egui::Context) {
+        if let Some((name, then)) = &mut self.new_cat {
+            let mut open = true;
+            let mut go = false;
+            egui::Window::new("New category").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]).show(ctx, |ui| {
+                ui.label("Name, e.g. Christmas, Home lab or Gifts");
+                let r = ui.add(egui::TextEdit::singleline(name).desired_width(240.0));
+                r.request_focus();
+                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.add_enabled(!name.trim().is_empty(), egui::Button::new(RichText::new("Make category").strong())).clicked() {
+                    go = true;
+                }
+            });
+            if go && !name.trim().is_empty() {
+                let (n, then) = (name.clone(), then.clone());
+                self.new_cat = None;
+                if let Some(c) = crate::my_parts::add_category(&n) {
+                    match then {
+                        NewCatThen::Nothing => self.status = format!("Made the {c} category. Drag parts onto its heading to fill it."),
+                        NewCatThen::ForSave => self.save_part_cat = c.clone(),
+                        NewCatThen::Move(k) => {
+                            if let Some((p, _)) = self.my_parts.as_ref().and_then(|v| v.get(k)) {
+                                let _ = crate::my_parts::set_category(p, &c);
+                                self.status = format!("Moved {} to {c}.", p.name);
+                            }
+                            self.my_parts = None;
+                        }
+                        NewCatThen::Pin(i) => {
+                            crate::my_parts::pin_builtin(&c, LIBRARY[i].name, true);
+                            self.status = format!("Added {} to {c}.", LIBRARY[i].name);
+                        }
+                    }
+                }
+                self.my_cats = None;
+            } else if !open {
+                self.new_cat = None;
+            }
+        }
+        if let Some((old, new)) = &mut self.rename_cat {
+            let mut open = true;
+            let mut go = false;
+            egui::Window::new("Rename category").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]).show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(new).desired_width(240.0));
+                r.request_focus();
+                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Rename").clicked() {
+                    go = true;
+                }
+            });
+            if go {
+                let (o, n) = (old.clone(), new.clone());
+                self.rename_cat = None;
+                if let Err(e) = crate::my_parts::rename_category(&o, &n) {
+                    self.status = e;
+                }
+                self.my_cats = None;
+                self.my_parts = None;
+            } else if !open {
+                self.rename_cat = None;
+            }
+        }
+        if let Some(c) = self.delete_cat.clone() {
+            let n = self.my_parts.as_ref().map(|v| v.iter().filter(|(p, _)| p.category == c).count()).unwrap_or(0);
+            let mut open = true;
+            let mut answer = None;
+            egui::Window::new("Delete category?").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]).show(ctx, |ui| {
+                ui.label(format!("Delete the {c} category?"));
+                ui.label(RichText::new(if n == 0 { "Nothing is deleted except the heading.".to_string() } else { format!("Your {n} saved design{} in it {} kept and move to Unsorted.", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" }) }).small().weak());
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("Delete category").color(crate::theme::error())).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if answer == Some(true) {
+                crate::my_parts::delete_category(&c);
+                self.status = format!("Deleted the {c} category.");
+                self.my_cats = None;
                 self.my_parts = None;
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new("BASIC SHAPES").size(10.5).strong().color(crate::theme::header()));
-            for cat in ["Basic shapes", "Heads & animals", "Quick makers", "Holiday", "Fun", "Signs & labels", "Moving parts", "Joints", "Electronics", "Hardware", "Mounting", "Home & storage"] {
-            if cat != "Basic shapes" {
-                ui.add_space(4.0);
-                ui.label(RichText::new(cat.to_uppercase()).size(10.5).strong().color(crate::theme::header()));
+            if answer.is_some() || !open {
+                self.delete_cat = None;
             }
-            egui::Grid::new(("shapes", cat)).num_columns(cols).spacing([4.0, 4.0]).show(ui, |ui| {
-                let mut k = 0usize;
-                for (i, info) in LIBRARY.iter().enumerate().filter(|(_, x)| x.category == cat) {
-                    // one widget that both clicks (add) and drags (drop onto the plate/a part)
-                    let (rect, r) = ui.allocate_exact_size(tile, Sense::click_and_drag());
-                    let bg = if r.hovered() || r.dragged() { crate::theme::tile_hover() } else { crate::theme::tile_bg() };
-                    ui.painter().rect_filled(rect, 6.0, bg);
-                    if r.hovered() {
-                        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, crate::theme::accent()), egui::StrokeKind::Inside);
-                    }
-                    let img_rect = Rect::from_center_size(rect.center() - Vec2::new(0.0, 8.0), Vec2::splat(50.0));
-                    ui.painter().image(self.thumbs[i].id(), img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    ui.painter().text(Pos2::new(rect.center().x, rect.bottom() - 9.0), egui::Align2::CENTER_CENTER, info.name, egui::FontId::proportional(11.5), crate::theme::tile_text());
-                    let r = r.on_hover_text(format!("{} — click to add, or drag onto the plate or another part", info.name));
-                    if r.clicked() {
-                        self.add_shape(i);
-                    }
-                    if r.drag_started() || r.dragged() {
-                        r.dnd_set_drag_payload(i);
-                    }
-                    if r.dragged() && self.ghost.is_none() {
-                        if let Some(p) = ui.ctx().pointer_hover_pos() {
-                            let layer = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd")));
-                            layer.image(self.thumbs[i].id(), Rect::from_center_size(p + Vec2::new(4.0, 4.0), Vec2::splat(44.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(200));
-                        }
-                    }
-                    k += 1;
-                    if k % cols == 0 {
-                        ui.end_row();
-                    }
-                }
-            });
-            }
+        }
+    }
+
+    fn left_panel(&mut self, ui: &mut egui::Ui) {
+        self.shapes_header(ui);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            self.shapes_library(ui);
             ui.add_space(4.0);
             if ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Import STL / OBJ / 3MF…")).clicked() {
                 self.import();
@@ -5881,11 +6261,15 @@ impl App {
             self.update_ghost(None, rect, None);
             if let Some(p) = pointer.or(drag_ptr) {
                 self.add_shape_at(*idx, rect, p);
+                self.note_recent(format!("lib:{}", LIBRARY[*idx].name));
             }
         }
         if let Some(idx) = resp.dnd_release_payload::<MyPartDrag>() {
             self.update_ghost(None, rect, None);
             if let Some(p) = pointer.or(drag_ptr) {
+                if let Some(n) = self.my_parts.as_ref().and_then(|v| v.get(idx.0)).map(|(p, _)| p.name.clone()) {
+                    self.note_recent(format!("my:{n}"));
+                }
                 self.add_my_part_at(idx.0, rect, p);
             }
         }
@@ -7133,6 +7517,104 @@ enum GhostSrc {
 /// Drag payload for a My Parts tile.
 #[derive(Clone, Copy)]
 struct MyPartDrag(usize);
+
+/// What to do with a category once it's been made in the "New category" window.
+#[derive(Clone, PartialEq)]
+enum NewCatThen {
+    Nothing,
+    ForSave,
+    /// move this saved part (index into my_parts) into it
+    Move(usize),
+    /// pin this built-in part (library index) in it
+    Pin(usize),
+}
+
+/// One tile in the Shapes panel.
+#[derive(Clone, Copy, PartialEq)]
+enum LibItem {
+    Lib(usize),
+    My(usize),
+}
+
+/// Things clicked in the Shapes panel, done after drawing it.
+enum LibAct {
+    Add(LibItem),
+    RenamePart(usize),
+    DeletePart(usize),
+    MovePart(usize, String),
+    Pin(String, usize, bool),
+    NewCat(NewCatThen),
+    Toggle(String),
+    RenameCat(String),
+    DeleteCat(String),
+}
+
+const LIB_SECTIONS: &[(&str, &str)] = &[
+    ("Basic shapes", "Basic"),
+    ("Heads & animals", "Heads & animals"),
+    ("Quick makers", "Makers"),
+    ("Holiday", "Holiday"),
+    ("Fun", "Fun"),
+    ("Signs & labels", "Signs"),
+    ("Moving parts", "Moving"),
+    ("Joints", "Joints"),
+    ("Electronics", "Electronics"),
+    ("Hardware", "Hardware"),
+    ("Mounting", "Mounting"),
+    ("Home & storage", "Home"),
+];
+
+/// A library tile: thumbnail and name, clickable and draggable.
+fn lib_tile(ui: &mut egui::Ui, size: Vec2, tex: egui::TextureId, name: &str, ghosting: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
+    let bg = if r.hovered() || r.dragged() { crate::theme::tile_hover() } else { crate::theme::tile_bg() };
+    ui.painter().rect_filled(rect, 7.0, bg);
+    if r.hovered() {
+        ui.painter().rect_stroke(rect, 7.0, Stroke::new(1.0, crate::theme::accent()), egui::StrokeKind::Inside);
+    }
+    let img = (size.y - 22.0).min(size.x - 12.0).max(24.0);
+    let img_rect = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 4.0 + img / 2.0), Vec2::splat(img));
+    ui.painter().image(tex, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    let max_chars = ((size.x - 6.0) / 6.2).max(4.0) as usize;
+    let label: String = if name.chars().count() > max_chars { name.chars().take(max_chars - 1).collect::<String>() + "…" } else { name.to_string() };
+    ui.painter().text(Pos2::new(rect.center().x, rect.bottom() - 9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), crate::theme::tile_text());
+    if r.dragged() && !ghosting {
+        if let Some(p) = ui.ctx().pointer_hover_pos() {
+            let layer = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dnd")));
+            layer.image(tex, Rect::from_center_size(p + Vec2::new(4.0, 4.0), Vec2::splat(44.0)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(200));
+        }
+    }
+    r
+}
+
+/// A section heading: NAME · count, with "Show all ▾" on the right when there's more.
+/// Returns the row's response and whether the show-all link was clicked.
+fn lib_header(ui: &mut egui::Ui, title: &str, count: usize, open: bool, more: bool, highlight: bool) -> (egui::Response, bool) {
+    let w = ui.available_width();
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    let p = ui.painter();
+    if highlight {
+        p.rect_filled(rect, 5.0, crate::theme::accent_soft());
+        p.rect_stroke(rect, 5.0, Stroke::new(1.0, crate::theme::accent()), egui::StrokeKind::Inside);
+    } else if r.hovered() && more {
+        p.rect_filled(rect, 5.0, crate::theme::tile_bg());
+    }
+    let g = p.layout_no_wrap(title.to_uppercase(), egui::FontId::proportional(10.5), crate::theme::header());
+    let tw = g.size().x;
+    p.galley(Pos2::new(rect.left() + 2.0, rect.center().y - g.size().y / 2.0), g, crate::theme::header());
+    p.text(Pos2::new(rect.left() + tw + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{count}"), egui::FontId::proportional(10.5), crate::theme::text_weak());
+    let mut toggled = false;
+    if more {
+        let link = if open { "Show less".to_string() } else { "Show all".to_string() };
+        let c = if r.hovered() { crate::theme::accent() } else { crate::theme::text_weak() };
+        p.text(Pos2::new(rect.right() - 2.0, rect.center().y), egui::Align2::RIGHT_CENTER, link, egui::FontId::proportional(11.0), c);
+        toggled = r.clicked();
+    }
+    (r, toggled)
+}
 
 /// Actions on the whole selection (from the Inspector).
 #[derive(Clone, Copy, Debug)]

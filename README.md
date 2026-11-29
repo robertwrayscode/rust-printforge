@@ -76,7 +76,8 @@ own settings in the Inspector:
 - **Sculpt and Raise/Sink:** push, pull, smooth and drag areas of a surface with a soft brush (with mirroring), or raise and sink exact rectangles, circles and outlines on a face.
 - **Ready-to-print parts:** headphone hanger, coaster, drawer dividers, self-watering pot, key rack, 10-inch rack panels, tablet stand, cable tray, GT2 pulley, thumb knob, slide bolt, D6/D20 dice, holiday ornaments (round 3D baubles, 3D stars, slot-together trees, snowflakes, name ornaments), chess set, checkers, gyroscope, name plates, bin labels, Braille labels, and heads & animals.
 - **Print helpers:** auto-orient, line up / space out, intersect, hollow out, parts list, starter templates, import from a link, photo silhouettes, and live printer status on your network.
-- **My Parts:** save your own designs and reuse them from the Shapes panel, colours and settings included.
+- **My Parts:** save your own designs and reuse them from the Shapes panel, colours and settings included. Sort them into your own categories (e.g. Christmas), and add built-in parts to those categories too.
+- **Shapes library:** search, section shortcuts, a recently-used row, and sections that show one row until you open them.
 - **Quick makers:** name keychains, cookie cutters (draw or trace a picture), and round lithophane lamp shades.
 - **Multiple plates:** tabs above the view (+ Plate); move parts between plates; Export to Bambu sends every plate in one project.
 - **See-through view** (X): look inside parts to check holes and hollows.
