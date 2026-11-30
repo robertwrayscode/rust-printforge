@@ -2,6 +2,12 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.27.0 — 2026-11-30
+- Five more Feature guide videos: **Sculpt**, **Raise / Sink an area**, **3D text** (raised
+  and cut in), **Picture to 3D** (lithophane, lamp shade, relief and colour plate) and
+  **Print preview** (layer slider, estimates and Save time). Sculpt and Raise / Sink now
+  have a page each.
+
 ## 1.26.0 — 2026-11-29
 - **Feature guide** (Help > Feature guide): every feature in one place, grouped into
   Getting started, Shapes & library, Editing tools, Colour, Scans & big prints, Printing and
