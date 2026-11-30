@@ -42,10 +42,6 @@ jobs:
         with:
           name: RoboForge-${{ env.VERSION }}-windows-x64
           path: RoboForge-${{ env.VERSION }}-windows-x64.zip
-      - if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: RoboForge-${{ env.VERSION }}-windows-x64.zip
 
   macos:
     runs-on: macos-latest
@@ -74,7 +70,36 @@ jobs:
         with:
           name: RoboForge-${{ env.VERSION }}-macos-universal
           path: RoboForge-${{ env.VERSION }}-macos-universal.zip
-      - if: startsWith(github.ref, 'refs/tags/')
+
+  # every build of main that passes becomes a GitHub Release named after its version, which
+  # the app's updater looks for (a version that's already released is left alone)
+  release:
+    needs: [test, windows, macos]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        run: echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+      - name: Already released?
+        id: have
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then echo "exists=yes" >> "$GITHUB_OUTPUT"; else echo "exists=no" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.exists == 'no'
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from the changelog
+        if: steps.have.outputs.exists == 'no'
+        run: awk -v v="## $VERSION" 'index($0,v)==1{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
+      - if: steps.have.outputs.exists == 'no'
         uses: softprops/action-gh-release@v2
         with:
-          files: RoboForge-${{ env.VERSION }}-macos-universal.zip
+          tag_name: v${{ env.VERSION }}
+          name: RoboForge ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          body_path: notes.md
+          files: dist/*.zip

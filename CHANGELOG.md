@@ -2,6 +2,17 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.25.0 — 2026-11-29
+- **Updates itself.** RoboForge checks GitHub for a newer version when it starts (turn it off
+  in the Help menu). A bar offers **Update now**: it downloads the new version, puts it in
+  place of the old one and asks you to restart — no more reinstalling. **Later** hides it for
+  now, **Skip this version** until the next one. Help → Check for updates… looks any time and
+  shows what's new. Your designs and settings are kept.
+- Every build of main that passes its tests is published as a GitHub Release, which is
+  where the updates come from.
+- Downloads (updates, Big objects) trust the computer's own certificates, so they work on
+  networks that inspect secure traffic.
+
 ## 1.24.0 — 2026-11-29
 - **Smooth** in Big print → Tidy up: rounds off blocky, low-poly models (like the giant
   avocado). Triangles are split and the surface smoothed a step at a time, like Loop

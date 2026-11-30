@@ -103,6 +103,8 @@ enum PendingAction {
     Open,
     OpenPath(PathBuf),
     Template(usize),
+    /// restart into a newly installed version
+    Restart,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -434,6 +436,7 @@ pub struct App {
     array_circular: bool,
     array_radius_angle: f64,
     show_help: bool,
+    upd: UpdateState,
     screenshot: Option<(PathBuf, u32)>,
 }
 
@@ -577,6 +580,7 @@ impl App {
             array_circular: false,
             array_radius_angle: 360.0,
             show_help: false,
+            upd: UpdateState::default(),
             screenshot: screenshot.map(|p| (p, 0)),
         }
     }
@@ -1979,6 +1983,12 @@ impl App {
             }
             PendingAction::Open => self.open(),
             PendingAction::OpenPath(p) => self.open_path(p),
+            PendingAction::Restart => {
+                self.clear_autosave();
+                if let Err(e) = crate::updater::restart() {
+                    self.status = format!("Couldn't restart: {e}. Close RoboForge and open it again to use the new version.");
+                }
+            }
         }
     }
 
@@ -3901,6 +3911,170 @@ impl App {
         }
     }
 
+    fn start_update_check(&mut self, manual: bool) {
+        if self.upd.checking.is_some() || self.upd.downloading.is_some() || self.upd.ready.is_some() {
+            return;
+        }
+        self.upd.manual = manual;
+        self.upd.message = None;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::updater::check());
+        });
+        self.upd.checking = Some(rx);
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        if !self.upd.started {
+            self.upd.started = true;
+            crate::updater::tidy_after_update();
+            if crate::updater::auto_check() && std::env::var_os("ROBOFORGE_NO_UPDATE_CHECK").is_none() {
+                self.start_update_check(false);
+            }
+        }
+        if let Some(rx) = &self.upd.checking {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.upd.checking = None;
+                    match r {
+                        Ok(Some(rel)) => {
+                            let skipped = !self.upd.manual && crate::updater::skipped().as_deref() == Some(rel.version.as_str());
+                            self.upd.dismissed = skipped;
+                            self.upd.found = Some(rel);
+                        }
+                        Ok(None) => self.upd.message = Some(format!("You have the newest version, {}.", crate::updater::current())),
+                        Err(e) => self.upd.message = Some(e),
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                Err(_) => self.upd.checking = None,
+            }
+        }
+        if let Some((rx, _)) = &self.upd.downloading {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.upd.downloading = None;
+                    match r {
+                        Ok(()) => {
+                            let v = self.upd.found.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                            self.status = format!("RoboForge {v} is installed. Restart to use it.");
+                            self.upd.ready = Some(v);
+                        }
+                        Err(e) => {
+                            self.upd.message = Some(e.clone());
+                            self.status = e;
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+                Err(_) => self.upd.downloading = None,
+            }
+        }
+    }
+
+    fn start_update_install(&mut self) {
+        let Some(rel) = self.upd.found.clone() else { return };
+        if self.upd.downloading.is_some() {
+            return;
+        }
+        let prog = Arc::new(std::sync::Mutex::new((0u64, rel.size)));
+        let pr = prog.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = crate::updater::install(&rel, &|d, t| {
+                if let Ok(mut g) = pr.lock() {
+                    *g = (d, t);
+                }
+            });
+            let _ = tx.send(r);
+        });
+        self.upd.message = None;
+        self.upd.downloading = Some((rx, prog));
+    }
+
+    fn update_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            if let Some(v) = self.upd.ready.clone() {
+                ui.label(RichText::new(format!("✔ RoboForge {v} is installed.")).strong().color(crate::theme::export_green()));
+                if ui.button(RichText::new("Restart now").strong()).clicked() {
+                    self.guarded(PendingAction::Restart, ctx);
+                }
+                ui.label(RichText::new("or it starts next time you open RoboForge").weak());
+            } else if let Some((_, prog)) = &self.upd.downloading {
+                let (d, t) = prog.lock().map(|g| *g).unwrap_or((0, 0));
+                ui.spinner();
+                let v = self.upd.found.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                let frac = if t > 0 { d as f32 / t as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(frac).desired_width(260.0).text(format!("Downloading RoboForge {v}… {:.0} of {:.0} MB", d as f64 / 1e6, t as f64 / 1e6)));
+            } else if let Some(rel) = self.upd.found.clone() {
+                ui.label(RichText::new(format!("RoboForge {} is ready (you have {}).", rel.version, crate::updater::current())).strong());
+                if ui.button(RichText::new("Update now").strong()).clicked() {
+                    self.start_update_install();
+                }
+                if ui.button("What's new").clicked() {
+                    self.upd.window = true;
+                }
+                if ui.button("Later").clicked() {
+                    self.upd.dismissed = true;
+                }
+                if ui.button("Skip this version").clicked() {
+                    crate::updater::skip(&rel.version);
+                    self.upd.dismissed = true;
+                }
+            }
+        });
+    }
+
+    fn update_window(&mut self, ctx: &egui::Context) {
+        if !self.upd.window {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Updates").open(&mut open).collapsible(false).resizable(true).default_width(460.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(format!("You have RoboForge {}.", crate::updater::current()));
+            ui.add_space(4.0);
+            if self.upd.checking.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking GitHub for a newer version…");
+                });
+            } else if let Some(v) = self.upd.ready.clone() {
+                ui.label(RichText::new(format!("✔ RoboForge {v} is installed.")).strong().color(crate::theme::export_green()));
+                if ui.button(RichText::new("Restart now").strong()).clicked() {
+                    self.upd.window = false;
+                    self.guarded(PendingAction::Restart, ctx);
+                }
+            } else if let Some(rel) = self.upd.found.clone() {
+                ui.label(RichText::new(format!("RoboForge {} is ready.", rel.version)).strong());
+                if !rel.notes.is_empty() {
+                    ui.label(RichText::new("What's new").strong());
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for line in rel.notes.lines() {
+                            let l = line.trim_start_matches("- ").replace("**", "");
+                            if !l.trim().is_empty() {
+                                ui.label(if line.starts_with("- ") { format!("•  {l}") } else { l });
+                            }
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                if self.upd.downloading.is_some() {
+                    ui.label("Downloading… you can keep working.");
+                } else if ui.button(RichText::new("Update now").strong()).clicked() {
+                    self.start_update_install();
+                }
+            }
+            if let Some(m) = &self.upd.message {
+                ui.label(m);
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Updates come from RoboForge's Releases page on GitHub. Your designs and settings are kept.").small().weak());
+        });
+        if !open {
+            self.upd.window = false;
+        }
+    }
+
     fn start_big_clean(&mut self, id: u64) {
         let Some(o) = self.doc.find(id).cloned() else { return };
         let mut wm = self.cache.world_mesh(&o);
@@ -4798,6 +4972,20 @@ impl App {
             ui.menu_button("Help", |ui| {
                 if ui.button("Controls & shortcuts").clicked() {
                     self.show_help = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Check for updates…").clicked() {
+                    self.upd.window = true;
+                    self.start_update_check(true);
+                    ui.close();
+                }
+                let mut auto = crate::updater::auto_check();
+                if ui.checkbox(&mut auto, "Check for updates when RoboForge starts").changed() {
+                    crate::updater::set_auto_check(auto);
+                }
+                if ui.button("All versions on GitHub").clicked() {
+                    ctx_open_url(ui.ctx(), crate::updater::RELEASES_PAGE);
                     ui.close();
                 }
             });
@@ -7495,6 +7683,7 @@ impl App {
                 PendingAction::Close => "closing",
                 PendingAction::New | PendingAction::Template(_) => "starting a new design",
                 PendingAction::Open | PendingAction::OpenPath(_) => "opening another project",
+                PendingAction::Restart => "restarting into the new version",
             };
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label(RichText::new("Your design has changes that haven't been saved.").strong());
@@ -8043,6 +8232,7 @@ impl eframe::App for App {
             self.fit_view(true);
         }
         self.poll_check();
+        self.poll_update(&ctx);
         self.poll_big();
         self.poll_big_load();
         if self.big_load.is_some() {
@@ -8057,6 +8247,9 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("tools").show(ui, |ui| self.tool_bar(ui));
+        if self.upd.banner() {
+            egui::Panel::top("update").show(ui, |ui| self.update_bar(ui, &ctx));
+        }
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status);
@@ -8069,6 +8262,7 @@ impl eframe::App for App {
         egui::Panel::right("right").resizable(true).default_size(300.0).show(ui, |ui| self.right_panel(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui));
         self.windows(&ctx);
+        self.update_window(&ctx);
         self.picture_windows(&ctx);
         // drop-target hint
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -8193,6 +8387,34 @@ enum GhostSrc {
 /// Drag payload for a My Parts tile.
 #[derive(Clone, Copy)]
 struct MyPartDrag(usize);
+
+fn ctx_open_url(ctx: &egui::Context, url: &str) {
+    ctx.open_url(egui::OpenUrl::new_tab(url));
+}
+
+/// Where the in-app updater has got to.
+#[derive(Default)]
+struct UpdateState {
+    /// looked yet this run
+    started: bool,
+    checking: Option<mpsc::Receiver<Result<Option<crate::updater::Release>, String>>>,
+    /// the user asked (so "you're up to date" and errors are shown)
+    manual: bool,
+    found: Option<crate::updater::Release>,
+    /// hidden for this run
+    dismissed: bool,
+    downloading: Option<(mpsc::Receiver<Result<(), String>>, Arc<std::sync::Mutex<(u64, u64)>>)>,
+    /// installed, waiting for a restart
+    ready: Option<String>,
+    message: Option<String>,
+    window: bool,
+}
+
+impl UpdateState {
+    fn banner(&self) -> bool {
+        self.ready.is_some() || self.downloading.is_some() || (self.found.is_some() && !self.dismissed)
+    }
+}
 
 /// A model given on the command line, imported on the first frame.
 pub static PENDING_IMPORT: std::sync::Mutex<Option<io::ImportResult>> = std::sync::Mutex::new(None);

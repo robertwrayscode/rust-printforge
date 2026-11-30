@@ -47,7 +47,7 @@ pub fn fetch_builtin(i: usize) -> Result<PathBuf, String> {
     if p.exists() {
         return Ok(p);
     }
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).http_status_as_error(false).build().new_agent();
+    let agent = ureq::Agent::config_builder().tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).timeout_global(Some(Duration::from_secs(300))).http_status_as_error(false).build().new_agent();
     let mut resp = agent.get(&format!("{KHRONOS}{}", b.url)).header("User-Agent", "RoboForge 3D designer").call().map_err(|e| format!("Couldn't download {}: {e}", b.name))?;
     if resp.status().as_u16() >= 400 {
         return Err(format!("Couldn't download {} (the site answered {}).", b.name, resp.status().as_u16()));

@@ -11,8 +11,10 @@ export a Bambu Studio project that opens with its colours and filaments already 
 
 The version number is in the title bar, the status bar, and the download names; see CHANGELOG.md for what changed.
 
-Every push to `main` builds the apps in **GitHub Actions** (Actions tab → latest run →
-Artifacts). Tagging a version (for example `v0.1.0`) also attaches them to a Release.
+Get the latest version from **Releases** (<https://github.com/robertwrayscode/rust-printforge/releases>).
+Every push to `main` that passes its tests is published there as a new version. From 1.25.0
+on, RoboForge updates itself: it checks Releases when it starts and offers **Update now**
+(Help → Check for updates… to look any time).
 
 | Platform | File | Notes |
 |---|---|---|

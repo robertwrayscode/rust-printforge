@@ -34,6 +34,7 @@ pub mod scancolor;
 pub mod shell;
 pub mod bigobjects;
 pub mod settings;
+pub mod updater;
 pub mod history;
 pub mod imaging;
 pub mod parts;
