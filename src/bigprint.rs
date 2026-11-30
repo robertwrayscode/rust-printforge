@@ -140,14 +140,45 @@ pub fn smooth(m: &Mesh, cap: usize) -> Mesh {
         // smoothing after each split works like Loop subdivision: the old flat faces and
         // corners blend away instead of just being cut finer
         m = subdivide(&m);
+        let pins = sharp_vertices(&m);
         let before = m.verts.clone();
-        crate::shell::taubin(&mut m, 3);
+        crate::shell::taubin_masked(&mut m, 3, Some(&pins));
         crate::shell::unfold(&mut m, Some(&before));
+        crate::shell::restore_bad(&mut m, &before);
     }
+    let pins = sharp_vertices(&m);
     let before = m.verts.clone();
-    crate::shell::taubin(&mut m, 4);
+    crate::shell::taubin_masked(&mut m, 4, Some(&pins));
     crate::shell::unfold(&mut m, Some(&before));
+    crate::shell::restore_bad(&mut m, &before);
     m
+}
+
+/// Vertices on sharp, designed edges (the faces either side meet at more than 50°): kept
+/// where they are when smoothing, so a box stays a box while a low-poly scan rounds off.
+fn sharp_vertices(m: &Mesh) -> Vec<bool> {
+    let normals: Vec<DVec3> = (0..m.tris.len()).map(|t| m.tri_normal_area(t).0).collect();
+    let mut edge: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut pin = vec![false; m.verts.len()];
+    let lim = 50f64.to_radians().cos();
+    for (ti, t) in m.tris.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            match edge.get(&key) {
+                Some(&o) => {
+                    if normals[o].dot(normals[ti]) < lim {
+                        pin[a as usize] = true;
+                        pin[b as usize] = true;
+                    }
+                }
+                None => {
+                    edge.insert(key, ti);
+                }
+            }
+        }
+    }
+    pin
 }
 
 /// Split each triangle into four at its edge midpoints (shared edges share their midpoint).
@@ -344,7 +375,8 @@ pub struct CutOptions {
 /// How thick the skin is made along the cuts (mm) and how far either side of a cut that
 /// reaches, for a joint of radius `jr` going `jdepth` into each piece.
 pub fn rim_size(skin: f64, jr: f64, jdepth: f64) -> (f64, f64) {
-    let thick = if jr > 0.0 { skin.max(2.0 * jr + 5.0) } else { skin.max(8.0) };
+    // room for the pin plus a 2 mm band to place it in, so the pin search always finds spots
+    let thick = if jr > 0.0 { skin.max(2.0 * jr + 7.0) } else { skin.max(8.0) };
     (thick, jdepth.max(4.0) + 4.0)
 }
 
@@ -1089,6 +1121,15 @@ mod tests {
     }
 
     #[test]
+    fn smoothing_keeps_sharp_edges() {
+        let b = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(100.0, 40.0, 160.0));
+        let (c, _) = clean(&b, &CleanOptions { remove_scraps: true, fill_holes: true, target_tris: 0, smooth: true });
+        let (bb, cb) = (b.bounds(), c.bounds());
+        assert!((bb.size() - cb.size()).length() < 0.01, "{:?} vs {:?}", bb.size(), cb.size());
+        assert!((c.volume() - b.volume()).abs() / b.volume() < 0.001, "{} vs {}", c.volume(), b.volume());
+    }
+
+    #[test]
     fn lips_fit_their_grooves() {
         let m = tall_box();
         let plan = Plan { cuts: [vec![], vec![], vec![250.0]] };
@@ -1187,6 +1228,44 @@ mod lip_regressions {
             assert!(crate::tools::is_closed(&p.mesh), "piece {} not closed", p.number);
             let bvh = Bvh::build(&p.mesh);
             assert!(crate::check::self_intersections(&p.mesh, &bvh).is_empty(), "piece {} passes through itself", p.number);
+        }
+    }
+
+    /// With the default settings (4 mm skin, 6 mm pins, thick walls at the joins) the pins
+    /// must fit inside the thick wall: it used to come out just too thin and get none.
+    #[test]
+    fn default_hollow_settings_get_pins() {
+        let m = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(257.0, 99.0, 400.0));
+        let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
+        let o = CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: true };
+        let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
+        assert!(r.joints >= 2, "{} pins", r.joints);
+        // and the inside corners of the skin come out clean: no paper-thin folds
+        for p in &r.pieces {
+            let inp = crate::check::CheckInput { objects: vec![(1, "p".into(), p.mesh.clone())], loose_holes: vec![], hidden: vec![], csg_warnings: vec![], filament_names: vec!["a".into()], filament_materials: vec![], printer: crate::scene::Printer::default(), overhang_deg: 45.0 };
+            let rr = crate::check::run(&inp);
+            assert!(!rr.issues.iter().any(|i| i.title == "Walls too thin to print"), "piece {} has thin walls", p.number);
+        }
+    }
+
+    /// A tall hollow box cut in two: the top piece should be flipped onto its closed end, and
+    /// neither piece should be laid on its side (that puts a whole wall over nothing).
+    #[test]
+    fn hollow_box_pieces_print_closed_end_down() {
+        let m = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(257.0, 99.0, 400.0));
+        let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
+        let o = CutOptions { joint: Joint::Pins { d: 5.0, depth: 6.0 }, gap: 0.15, labels: true, shell: Some(6.0), rims: true };
+        let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
+        assert_eq!(r.pieces.len(), 2);
+        for p in &r.pieces {
+            let q = crate::tools::upright_or_flipped(&p.mesh);
+            let flipped = q != glam::DQuat::IDENTITY;
+            // piece 1 is the bottom (closed end already down), piece 2 the top
+            assert_eq!(flipped, p.number == 2, "piece {}", p.number);
+            let pm = p.mesh.transformed(&glam::DMat4::from_quat(q));
+            let best = crate::tools::best_orientation(&pm);
+            let after = pm.transformed(&glam::DMat4::from_quat(best)).bounds();
+            assert!(after.size().z > 150.0, "piece {} laid down: {:?}", p.number, after.size());
         }
     }
 }

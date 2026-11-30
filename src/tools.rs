@@ -30,7 +30,26 @@ fn orient_score(m: &Mesh, q: DQuat) -> f64 {
             over += area * (-nz);
         }
     }
-    over - 1.5 * contact + 0.02 * total.sqrt() * (maxz - minz)
+    over - contact_credit(contact) + 0.02 * total.sqrt() * (maxz - minz)
+}
+
+/// How much a flat contact area with the plate is worth when choosing which way up to print.
+/// The first few thousand mm² hold a part down well; past that, more contact adds little —
+/// so a big flat side never wins over a face that needs no supports.
+pub fn contact_credit(contact: f64) -> f64 {
+    const ENOUGH: f64 = 2500.0;
+    3.0 * contact.min(ENOUGH) + 0.15 * (contact - ENOUGH).max(0.0)
+}
+
+/// Which way up a piece prints best: as it is, or turned upside down. Used for pieces of a
+/// cut: a hollow top piece stands better on its closed end than on its open rim.
+pub fn upright_or_flipped(m: &Mesh) -> DQuat {
+    let flip = DQuat::from_rotation_x(std::f64::consts::PI);
+    if orient_score(m, flip) < orient_score(m, DQuat::IDENTITY) - 1.0 {
+        flip
+    } else {
+        DQuat::IDENTITY
+    }
 }
 
 /// The rotation that turns `m` (world coordinates) into its best printing position.

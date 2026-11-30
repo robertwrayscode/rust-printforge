@@ -239,23 +239,83 @@ pub fn inner_solid(fl: &Field, depth: f64, target: usize) -> Mesh {
     // reduce the triangle count, but only keep a result that's still a clean closed surface
     let mut out = m.clone();
     if target > 0 && m.tris.len() > target {
+        // the first clean result; one with no folds is better still, so look a little further
         let mut t = target;
+        let mut first: Option<Mesh> = None;
         while t < m.tris.len() / 2 {
             let mut s = crate::bigprint::simplify(&m, t);
             drop_duplicate_faces(&mut s);
             if crate::tools::is_closed(&s) && manifold_edges(&s) {
-                out = s;
-                break;
+                if fold_vertices(&s).is_empty() {
+                    first = Some(s);
+                    break;
+                }
+                if first.is_none() {
+                    first = Some(s);
+                } else {
+                    break;
+                }
             }
             t *= 2;
+        }
+        if let Some(s) = first {
+            out = s;
         }
     }
     // the voxel grid leaves little terraces; smooth them out (Taubin, so it doesn't shrink)
     let before = out.verts.clone();
-    taubin(&mut out, 6);
+    taubin_masked(&mut out, 6, None);
+    // where smoothing folded or crumpled the surface, put it back as it was
     unfold(&mut out, Some(&before));
+    restore_bad(&mut out, &before);
     crate::shapes::orient_outward(&mut out);
     out
+}
+
+/// Put back (from `before`) the vertices around any fold or place where the surface passes
+/// through itself, widening the patch until it's clean.
+pub(crate) fn restore_bad(m: &mut Mesh, before: &[DVec3]) {
+    let mut nb: Vec<Vec<u32>> = vec![vec![]; m.verts.len()];
+    for t in &m.tris {
+        for k in 0..3 {
+            let (a, c) = (t[k], t[(k + 1) % 3]);
+            if !nb[a as usize].contains(&c) {
+                nb[a as usize].push(c);
+            }
+            if !nb[c as usize].contains(&a) {
+                nb[c as usize].push(a);
+            }
+        }
+    }
+    let mut ring = 1;
+    for _ in 0..6 {
+        let mut bad: Vec<u32> = fold_vertices(m);
+        let bvh = crate::mesh::Bvh::build(m);
+        for t in crate::check::self_intersections(m, &bvh) {
+            bad.extend(m.tris[t as usize]);
+        }
+        if bad.is_empty() {
+            return;
+        }
+        let mut mark = vec![false; m.verts.len()];
+        let mut front: Vec<u32> = bad;
+        for _ in 0..=ring {
+            let mut next = vec![];
+            for v in front {
+                if !mark[v as usize] {
+                    mark[v as usize] = true;
+                    next.extend(nb[v as usize].iter().copied());
+                }
+            }
+            front = next;
+        }
+        for (v, &k) in mark.iter().enumerate() {
+            if k {
+                m.verts[v] = before[v];
+            }
+        }
+        ring += 1;
+    }
 }
 
 /// Edges where the surface folds back on itself: the two triangles on it face (nearly)
@@ -347,7 +407,8 @@ pub fn shell(m: &Mesh, t: f64) -> Result<Mesh, String> {
     Ok(r.mesh)
 }
 
-pub(crate) fn taubin(m: &mut Mesh, rounds: usize) {
+/// Taubin smoothing that leaves the `pinned` vertices where they are.
+pub(crate) fn taubin_masked(m: &mut Mesh, rounds: usize, pinned: Option<&[bool]>) {
     let n = m.verts.len();
     let mut nb: Vec<Vec<u32>> = vec![vec![]; n];
     for t in &m.tris {
@@ -365,7 +426,7 @@ pub(crate) fn taubin(m: &mut Mesh, rounds: usize) {
         let f = if r % 2 == 0 { 0.5 } else { -0.53 };
         let old = m.verts.clone();
         for i in 0..n {
-            if nb[i].is_empty() {
+            if nb[i].is_empty() || pinned.map(|p| p[i]).unwrap_or(false) {
                 continue;
             }
             let avg = nb[i].iter().map(|&j| old[j as usize]).sum::<DVec3>() / nb[i].len() as f64;

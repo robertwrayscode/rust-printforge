@@ -2,6 +2,21 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.29.0 — 2026-11-30
+- **Hollow Big print pieces print open side up.** A top piece used to stand on its open rim,
+  leaving a whole roof with nothing under it; now it's turned onto its closed end.
+- **Make printable no longer lays pieces on their side.** Flat contact with the plate
+  counted for too much, so a hollow box went on its side with a wall over nothing. Past a
+  few thousand mm², more contact now counts for little — avoiding supports wins.
+- **Make printable uses more plates when needed.** Parts that don't all fit go onto new
+  plates instead of hanging off the edge.
+- **Smooth keeps sharp edges**, so a box stays a box (it used to round it into a pillow),
+  and it's no longer left ticked from one part to the next.
+- **Pins fit with the default hollow settings.** The thick wall at the joins was just too
+  thin for 6 mm pins in a 4 mm skin, so none were placed.
+- **No more paper-thin folds** where three inside walls of a hollow piece meet; and Big
+  print joins up the corners of STL files and turns inside-out files the right way first.
+
 ## 1.28.0 — 2026-11-30
 - **Walk me through fixing these.** When the print check finds problems, one button opens a
   walkthrough that takes them one at a time, must-fix ones first: the view turns to the

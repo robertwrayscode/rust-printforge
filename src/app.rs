@@ -1654,6 +1654,46 @@ impl App {
         self.status = "Arranged all parts on the plate.".into();
     }
 
+    /// Arrange this plate's parts, and move any that don't fit onto new plates after it.
+    /// Returns how many parts were moved to other plates.
+    fn spread_over_plates(&mut self) -> usize {
+        let bed = self.doc.printer.bed_multi;
+        let ids: Vec<u64> = self.doc.objects.iter().filter(|o| o.visible && !o.hole).map(|o| o.id).collect();
+        let bs: Vec<Aabb> = ids.iter().map(|&id| self.world_bounds(id)).collect();
+        let sizes: Vec<DVec2> = bs.iter().map(|b| DVec2::new(b.size().x, b.size().y)).collect();
+        let spots = crate::bigprint::pack(&sizes, DVec2::new(bed[0], bed[1]), 6.0);
+        let needed = spots.iter().map(|s| s.0).max().unwrap_or(0) + 1;
+        if needed <= 1 {
+            self.arrange();
+            return 0;
+        }
+        let first_new = self.doc.plate_count();
+        for _ in 1..needed {
+            self.doc.add_plate();
+        }
+        let mut moved = 0;
+        for ((&id, b), (plate, x, y)) in ids.iter().zip(&bs).zip(spots) {
+            let d = DVec3::new(x + b.size().x / 2.0 - b.center().x, y + b.size().y / 2.0 - b.center().y, -b.min.z);
+            if let Some(o) = self.doc.find_mut(id) {
+                o.pos += d;
+            }
+            if plate > 0 {
+                if let Some(i) = self.doc.objects.iter().position(|o| o.id == id) {
+                    let ob = self.doc.objects.remove(i);
+                    let idx = first_new + plate - 1;
+                    if self.doc.plates.len() <= idx {
+                        self.doc.plates.resize(idx + 1, vec![]);
+                    }
+                    self.doc.plates[idx].push(ob);
+                    moved += 1;
+                }
+            }
+        }
+        self.selection.retain(|id| self.doc.find(*id).is_some());
+        self.touch();
+        moved
+    }
+
     fn make_array(&mut self) {
         let base: Vec<Object> = self.selected().into_iter().cloned().collect();
         if base.is_empty() {
@@ -1864,7 +1904,7 @@ impl App {
                         over += area;
                     }
                 }
-                (over - 3.0 * contact + 0.02 * (maxz - minz), contact, over)
+                (over - crate::tools::contact_credit(contact) + 0.02 * (maxz - minz), contact, over)
             };
             let base = score(DQuat::IDENTITY);
             let mut best = (DQuat::IDENTITY, base);
@@ -1918,8 +1958,12 @@ impl App {
             }
         }
         if off_bed || overlap {
-            self.arrange();
-            lines.push("• Parts were overlapping or off the plate, so they were spread out on the plate.".into());
+            let moved = self.spread_over_plates();
+            if moved > 0 {
+                lines.push(format!("• They don't all fit on one plate, so {moved} part{} went onto {}. Use the plate buttons above the view to see each one.", if moved == 1 { "" } else { "s" }, if moved == 1 { "another plate" } else { "other plates" }));
+            } else {
+                lines.push("• Parts were overlapping or off the plate, so they were spread out on the plate.".into());
+            }
         }
         lines.push("• Everything is sitting on the plate.".into());
         self.start_check();
@@ -3910,6 +3954,12 @@ impl App {
         let Some((_, axis, at)) = self.split_at.filter(|s| s.0 == id) else { return };
         let mut wm = self.cache.world_mesh(&o);
         wm.fill_unset_color(o.color);
+        // files like STL repeat every corner for each triangle: join them so it's one solid
+        wm.weld(1e-5);
+        // and an inside-out file is turned the right way out
+        if crate::tools::is_closed(&wm) && wm.volume() < 0.0 {
+            crate::shapes::orient_outward(&mut wm);
+        }
         let gap = crate::settings::fit_gap().unwrap_or(0.15).max(0.05);
         let opts = crate::split::SplitOptions { axis, at, pins: self.split_pins, pin_d: self.split_pin_d, pin_len: (self.split_pin_d * 2.0).max(6.0), gap };
         let r = match crate::split::split(&wm, &opts) {
@@ -3962,6 +4012,11 @@ impl App {
 
     fn big_print_section(&mut self, ui: &mut egui::Ui, id: u64, wb: Aabb) {
         let busy = self.big.job.is_some();
+        if self.big.for_id != Some(id) {
+            // Smooth is for blocky scans; don't carry it over to the next part by accident
+            self.big.for_id = Some(id);
+            self.big.smooth = false;
+        }
         ui.label(RichText::new("For 3D scans and anything too big for the plate: tidy it up, set the size, then cut it into pieces that fit, with pins or magnets and numbered joining faces.").small().weak());
         let tris = self.doc.find(id).map(|o| self.cache.world_mesh(o).tris.len()).unwrap_or(0);
         ui.add_space(4.0);
@@ -4781,6 +4836,12 @@ impl App {
         let Some((_, plan, _)) = self.big.plan.clone() else { return };
         let mut wm = self.cache.world_mesh(&o);
         wm.fill_unset_color(o.color);
+        // files like STL repeat every corner for each triangle: join them so it's one solid
+        wm.weld(1e-5);
+        // and an inside-out file is turned the right way out
+        if crate::tools::is_closed(&wm) && wm.volume() < 0.0 {
+            crate::shapes::orient_outward(&mut wm);
+        }
         let gap = crate::settings::fit_gap().unwrap_or(0.15).max(0.05);
         let joint = match self.big.joint {
             0 => crate::bigprint::Joint::Pins { d: self.big.pin_d, depth: self.big.pin_depth },
@@ -4836,7 +4897,10 @@ impl App {
                 let mut items: Vec<(Object, DVec2)> = vec![];
                 let npieces = r.pieces.len();
                 for p in r.pieces {
-                    let (mm, size, _) = normalize_mesh(p.mesh);
+                    // a hollow top piece prints better on its closed end than on its open rim
+                    let q = crate::tools::upright_or_flipped(&p.mesh);
+                    let pm = if q == DQuat::IDENTITY { p.mesh } else { p.mesh.transformed(&DMat4::from_quat(q)) };
+                    let (mm, size, _) = normalize_mesh(pm);
                     let nid = self.doc.alloc_id();
                     let mut ob = Object::new(nid, &format!("Piece {}", p.number), Kind::Mesh(Arc::new(mm)), size);
                     ob.color = o.color;
@@ -9180,6 +9244,8 @@ pub static PENDING_IMPORT: std::sync::Mutex<Option<io::ImportResult>> = std::syn
 
 /// Settings and state of the Big print section.
 struct BigPrint {
+    /// the part the section was last shown for
+    for_id: Option<u64>,
     scraps: bool,
     fill: bool,
     smooth: bool,
@@ -9210,7 +9276,7 @@ struct BigPrint {
 
 impl Default for BigPrint {
     fn default() -> Self {
-        BigPrint { scraps: true, fill: true, smooth: false, lip_w: 3.0, lip_h: 4.0, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
+        BigPrint { for_id: None, scraps: true, fill: true, smooth: false, lip_w: 3.0, lip_h: 4.0, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
     }
 }
 
