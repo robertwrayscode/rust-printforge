@@ -16,6 +16,9 @@ Every push to `main` that passes its tests is published there as a new version. 
 on, RoboForge updates itself: it checks Releases when it starts and offers **Update now**
 (Help → Check for updates… to look any time).
 
+New to it? **Help → Feature guide** walks through every feature, with short videos for the
+trickier ones.
+
 | Platform | File | Notes |
 |---|---|---|
 | Windows 10/11 (x64) | `RoboForge-<version>-windows-x64.zip` | Unzip and run `RoboForge.exe`. SmartScreen may warn because the app isn't signed: click **More info → Run anyway**. |

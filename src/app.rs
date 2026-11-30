@@ -437,6 +437,7 @@ pub struct App {
     array_radius_angle: f64,
     show_help: bool,
     upd: UpdateState,
+    guide: GuideState,
     screenshot: Option<(PathBuf, u32)>,
 }
 
@@ -581,6 +582,7 @@ impl App {
             array_radius_angle: 360.0,
             show_help: false,
             upd: UpdateState::default(),
+            guide: GuideState::default(),
             screenshot: screenshot.map(|p| (p, 0)),
         }
     }
@@ -3682,7 +3684,7 @@ impl App {
             if self.big.joint == 3 && !self.big.rims && self.big.skin < 5.0 {
                 ui.label(RichText::new("⚠ A lip needs a wall at least 5 mm thick: tick Thick walls at the joins, or no lips will be made.").small().color(crate::theme::warn()));
             }
-            ui.label(RichText::new(if self.big.rims { "Pins sit inside the thick wall at each join; numbers go on small tabs. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." } else { "Pins and numbers sit in small solid pads inside the skin. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." }).small().weak());
+            ui.label(RichText::new(if self.big.rims && self.big.joint == 3 { "The lip and groove sit inside the thick wall at each join; numbers go on small tabs. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." } else if self.big.rims { "Pins sit inside the thick wall at each join; numbers go on small tabs. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." } else { "Pins and numbers sit in small solid pads inside the skin. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." }).small().weak());
         }
         ui.add_space(6.0);
         ui.label(RichText::new("5  Joining the pieces").strong());
@@ -3911,6 +3913,283 @@ impl App {
         }
     }
 
+    fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.measure.clear();
+        self.snap_from = None;
+        self.pp = None;
+        self.raise_cancel();
+        self.sculpt_ring = None;
+        self.geometry_dirty = true;
+    }
+
+    /// The Feature guide's "Show me".
+    fn guide_go(&mut self, go: crate::guide::Go) {
+        use crate::guide::Go;
+        match go {
+            Go::None => {}
+            Go::Tool(t) => {
+                self.set_tool(t);
+                self.status = "Tool picked — it's highlighted in the ribbon.".into();
+            }
+            Go::Sketch => self.sketch = Some(crate::sketch::SketchEditor::new()),
+            Go::Ai => self.ai.open = true,
+            Go::Overhangs => {
+                self.show_overhangs = true;
+                self.geometry_dirty = true;
+            }
+            Go::SeeThrough => {
+                self.xray = true;
+                self.geometry_dirty = true;
+            }
+            Go::Preview => {
+                if self.preview.is_none() {
+                    self.start_preview();
+                }
+                self.geometry_dirty = true;
+            }
+            Go::Check => self.start_check(),
+            Go::MakePrintable => self.make_printable(),
+            Go::Library(k) => self.lib_jump = Some(k.to_string()),
+            Go::BigPrint => {
+                if self.selection.len() == 1 {
+                    self.big.open_next = true;
+                    self.status = "Big print is open in the Inspector on the right.".into();
+                } else {
+                    self.lib_jump = Some("big".into());
+                    self.status = "Pick a Big object (or select your scan), and Big print opens in the Inspector.".into();
+                }
+            }
+            Go::Shortcuts => self.show_help = true,
+            Go::Import => self.import(),
+            Go::PictureTo3d => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "bmp", "webp", "gif"]).pick_file() {
+                    self.open_image(p);
+                }
+            }
+            Go::Updates => {
+                self.upd.window = true;
+                self.start_update_check(true);
+            }
+        }
+    }
+
+    /// "New to RoboForge?" card, shown until it's answered once.
+    fn guide_tip(&mut self, ctx: &egui::Context) {
+        if self.guide.tip.is_none() {
+            let seen = !crate::settings::get("guide_tip").is_empty() || std::env::var_os("ROBOFORGE_NO_GUIDE_TIP").is_some();
+            self.guide.tip = Some(!seen);
+        }
+        if self.guide.tip != Some(true) || self.guide.open {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new("guide-tip").title_bar(false).resizable(false).anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -40.0]).show(ctx, |ui| {
+            ui.set_width(270.0);
+            ui.label(RichText::new("New to RoboForge?").strong());
+            ui.label("The Feature guide walks you through everything, with short videos for the trickier parts.");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Open the Feature guide").strong()).clicked() {
+                    self.guide.open = true;
+                    close = true;
+                }
+                if ui.button("Not now").clicked() {
+                    close = true;
+                }
+            });
+            ui.label(RichText::new("It's always in the Help menu.").small().weak());
+        });
+        if close {
+            self.guide.tip = Some(false);
+            crate::settings::set("guide_tip", &["seen".to_string()]);
+        }
+    }
+
+    fn guide_window(&mut self, ctx: &egui::Context) {
+        if !self.guide.open {
+            return;
+        }
+        use crate::guide::SECTIONS;
+        let now = ctx.input(|i| i.time);
+        // a clip that finished downloading
+        if let Some((name, rx)) = &self.guide.loading {
+            match rx.try_recv() {
+                Ok(r) => {
+                    let name = name.clone();
+                    self.guide.loading = None;
+                    match r.and_then(crate::guide::Player::new) {
+                        Ok(p) => self.guide.clip = Some(GuideClip { name, player: p, tex: None }),
+                        Err(e) => self.guide.error = Some((name, e)),
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(_) => self.guide.loading = None,
+            }
+        }
+        let mut open = true;
+        let mut go = None;
+        let max_w = ctx.content_rect().width() - 40.0;
+        egui::Window::new("Feature guide").open(&mut open).default_size([940.0, 680.0]).min_width(640.0).min_height(380.0).max_width(max_w).resizable(true).collapsible(false).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                // the list of features
+                ui.vertical(|ui| {
+                    ui.set_width(230.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.guide.query).hint_text("Search features…").desired_width(222.0));
+                    ui.add_space(4.0);
+                    let hits: Option<Vec<(usize, usize)>> = if self.guide.query.trim().is_empty() { None } else { Some(crate::guide::search(&self.guide.query)) };
+                    egui::ScrollArea::vertical().id_salt("guide-list").auto_shrink([false, false]).show(ui, |ui| {
+                        for (si, sec) in SECTIONS.iter().enumerate() {
+                            let items: Vec<usize> = (0..sec.features.len()).filter(|fi| hits.as_ref().map(|h| h.contains(&(si, *fi))).unwrap_or(true)).collect();
+                            if items.is_empty() {
+                                continue;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(sec.name.to_uppercase()).small().strong().weak());
+                            for fi in items {
+                                let f = &sec.features[fi];
+                                let label = if f.clip.is_some() { format!("{}  ▶", f.title) } else { f.title.to_string() };
+                                let r = ui.selectable_label(self.guide.sel == (si, fi), label);
+                                let r = if f.clip.is_some() { r.on_hover_text("Has a short video") } else { r };
+                                if r.clicked() {
+                                    self.guide.sel = (si, fi);
+                                }
+                            }
+                        }
+                        if hits.as_ref().map(|h| h.is_empty()).unwrap_or(false) {
+                            ui.label(RichText::new("Nothing matches. Try another word.").weak());
+                        }
+                    });
+                });
+                ui.separator();
+                // the chosen feature
+                let (si, fi) = self.guide.sel;
+                let f = &SECTIONS[si].features[fi];
+                ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width());
+                    egui::ScrollArea::vertical().id_salt("guide-detail").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.label(RichText::new(SECTIONS[si].name).small().weak());
+                        ui.label(RichText::new(f.title).heading().strong());
+                        ui.add_space(4.0);
+                        ui.label(f.what);
+                        if let Some(name) = f.clip {
+                            ui.add_space(8.0);
+                            let w = (ui.available_width() - 8.0).clamp(240.0, 760.0);
+                            let showing = self.guide.clip.as_ref().map(|c| c.name == name).unwrap_or(false);
+                            if showing {
+                                let c = self.guide.clip.as_mut().unwrap();
+                                if c.player.advance(now) || c.tex.is_none() {
+                                    if let Some(img) = c.player.current.clone() {
+                                        match &mut c.tex {
+                                            Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                                            None => c.tex = Some(ui.ctx().load_texture("guide-clip", img, egui::TextureOptions::LINEAR)),
+                                        }
+                                    }
+                                }
+                                if let Some(t) = &c.tex {
+                                    let [iw, ih] = c.player.size;
+                                    let h = w * ih as f32 / iw.max(1) as f32;
+                                    let r = ui.add(egui::Image::new((t.id(), egui::vec2(w, h))).corner_radius(6.0).sense(Sense::click()));
+                                    if r.on_hover_text("Click to pause or play").clicked() {
+                                        c.player.paused = !c.player.paused;
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button(if c.player.paused { "▶ Play" } else { "Pause" }).clicked() {
+                                            c.player.paused = !c.player.paused;
+                                        }
+                                        if ui.small_button("Show bigger").clicked() {
+                                            self.guide.big = true;
+                                        }
+                                    });
+                                }
+                                if !c.player.paused {
+                                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                                }
+                            } else if self.guide.loading.as_ref().map(|l| l.0 == name).unwrap_or(false) {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("Loading the video…");
+                                });
+                            } else if let Some((_, e)) = self.guide.error.as_ref().filter(|e| e.0 == name) {
+                                ui.label(RichText::new(e.clone()).color(crate::theme::warn()));
+                                if ui.button("Try again").clicked() {
+                                    self.guide.error = None;
+                                }
+                            } else if self.guide.loading.is_none() {
+                                // start loading as soon as a feature with a video is shown
+                                let (tx, rx) = mpsc::channel();
+                                let n = name.to_string();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(crate::guide::fetch_clip(&n));
+                                });
+                                self.guide.loading = Some((name.to_string(), rx));
+                                self.guide.clip = None;
+                            }
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("How").strong());
+                        for (k, st) in f.steps.iter().enumerate() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("{}.", k + 1)).strong().color(crate::theme::accent()));
+                                ui.label(*st);
+                            });
+                        }
+                        if !f.tip.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(format!("Tip: {}", f.tip)).small().weak());
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if f.go != crate::guide::Go::None && ui.button(RichText::new("Show me").strong()).on_hover_text("Opens the tool or panel for this").clicked() {
+                                go = Some(f.go);
+                            }
+                            let flat: Vec<(usize, usize)> = SECTIONS.iter().enumerate().flat_map(|(a, s)| (0..s.features.len()).map(move |b| (a, b))).collect();
+                            let total = flat.len();
+                            let pos = flat.iter().position(|x| *x == (si, fi)).unwrap_or(0);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add_enabled(pos + 1 < total, egui::Button::new("Next ▶")).clicked() {
+                                    self.guide.sel = flat[pos + 1];
+                                }
+                                ui.label(RichText::new(format!("{} of {total}", pos + 1)).weak());
+                                if ui.add_enabled(pos > 0, egui::Button::new("◀ Back")).clicked() {
+                                    self.guide.sel = flat[pos - 1];
+                                }
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        // the video, large
+        if self.guide.big {
+            let mut bopen = true;
+            match &self.guide.clip {
+                Some(GuideClip { player, tex: Some(t), .. }) => {
+                    let [iw, ih] = player.size;
+                    let avail = ctx.content_rect().size() * 0.9;
+                    let scale = (avail.x / iw.max(1) as f32).min((avail.y - 40.0) / ih.max(1) as f32).min(1.4);
+                    let sz = egui::vec2(iw as f32 * scale, ih as f32 * scale);
+                    egui::Window::new("Video").open(&mut bopen).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                        ui.add(egui::Image::new((t.id(), sz)).corner_radius(6.0));
+                    });
+                }
+                _ => bopen = false,
+            }
+            if !bopen {
+                self.guide.big = false;
+            }
+        }
+        if !open {
+            self.guide.open = false;
+            self.guide.clip = None;
+            self.guide.big = false;
+        }
+        if let Some(g) = go {
+            self.guide_go(g);
+        }
+    }
+
+
     fn start_update_check(&mut self, manual: bool) {
         if self.upd.checking.is_some() || self.upd.downloading.is_some() || self.upd.ready.is_some() {
             return;
@@ -4007,6 +4286,7 @@ impl App {
                 let frac = if t > 0 { d as f32 / t as f32 } else { 0.0 };
                 ui.add(egui::ProgressBar::new(frac).desired_width(260.0).text(format!("Downloading RoboForge {v}… {:.0} of {:.0} MB", d as f64 / 1e6, t as f64 / 1e6)));
             } else if let Some(rel) = self.upd.found.clone() {
+                ui.label(RichText::new("⬆").strong().color(crate::theme::accent()));
                 ui.label(RichText::new(format!("RoboForge {} is ready (you have {}).", rel.version, crate::updater::current())).strong());
                 if ui.button(RichText::new("Update now").strong()).clicked() {
                     self.start_update_install();
@@ -4049,11 +4329,24 @@ impl App {
                 if !rel.notes.is_empty() {
                     ui.label(RichText::new("What's new").strong());
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        // changelog bullets wrap onto indented lines: join them back up
+                        let mut items: Vec<String> = vec![];
                         for line in rel.notes.lines() {
-                            let l = line.trim_start_matches("- ").replace("**", "");
-                            if !l.trim().is_empty() {
-                                ui.label(if line.starts_with("- ") { format!("•  {l}") } else { l });
+                            let t = line.trim();
+                            if t.is_empty() {
+                                continue;
                             }
+                            if let Some(rest) = t.strip_prefix("- ") {
+                                items.push(rest.to_string());
+                            } else if let Some(last) = items.last_mut() {
+                                last.push(' ');
+                                last.push_str(t);
+                            } else {
+                                items.push(t.to_string());
+                            }
+                        }
+                        for it in items {
+                            ui.label(format!("•  {}", it.replace("**", "").replace(" → ", " > ")));
                         }
                     });
                 }
@@ -4137,6 +4430,8 @@ impl App {
                     ob.kind = Kind::Mesh(Arc::new(mm));
                     ob.size = size;
                     ob.pos = off;
+                    // smoothing can lift the bottom a little: sit it back on the plate
+                    ob.pos.z = 0.0;
                     ob.rot = DVec3::ZERO;
                 }
                 self.status = if rep.closed { "Tidied up — it's a closed solid, ready to cut.".to_string() } else { "Tidied up, but there are still gaps.".to_string() };
@@ -4970,6 +5265,10 @@ impl App {
                 }
             });
             ui.menu_button("Help", |ui| {
+                if ui.button(RichText::new("Feature guide").strong()).clicked() {
+                    self.guide.open = true;
+                    ui.close();
+                }
                 if ui.button("Controls & shortcuts").clicked() {
                     self.show_help = true;
                     ui.close();
@@ -5050,13 +5349,7 @@ impl App {
                     self.sketch = Some(crate::sketch::SketchEditor::new());
                 }
                 if tool != self.tool {
-                    self.tool = tool;
-                    self.measure.clear();
-                    self.snap_from = None;
-                    self.pp = None;
-                    self.raise_cancel();
-                    self.sculpt_ring = None;
-                    self.geometry_dirty = true;
+                    self.set_tool(tool);
                 }
                 divider(ui);
                 let (mut grp, mut ungrp) = (false, false);
@@ -8248,7 +8541,7 @@ impl eframe::App for App {
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("tools").show(ui, |ui| self.tool_bar(ui));
         if self.upd.banner() {
-            egui::Panel::top("update").show(ui, |ui| self.update_bar(ui, &ctx));
+            egui::Panel::top("update").frame(egui::Frame::default().fill(crate::theme::accent_soft()).inner_margin(egui::Margin::symmetric(8, 5))).show(ui, |ui| self.update_bar(ui, &ctx));
         }
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -8263,6 +8556,8 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui));
         self.windows(&ctx);
         self.update_window(&ctx);
+        self.guide_window(&ctx);
+        self.guide_tip(&ctx);
         self.picture_windows(&ctx);
         // drop-target hint
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -8390,6 +8685,27 @@ struct MyPartDrag(usize);
 
 fn ctx_open_url(ctx: &egui::Context, url: &str) {
     ctx.open_url(egui::OpenUrl::new_tab(url));
+}
+
+struct GuideClip {
+    name: String,
+    player: crate::guide::Player,
+    tex: Option<egui::TextureHandle>,
+}
+
+#[derive(Default)]
+struct GuideState {
+    open: bool,
+    /// (section, feature)
+    sel: (usize, usize),
+    query: String,
+    clip: Option<GuideClip>,
+    loading: Option<(String, mpsc::Receiver<Result<Vec<u8>, String>>)>,
+    error: Option<(String, String)>,
+    /// the "new here?" card: None until decided at start-up
+    tip: Option<bool>,
+    /// show the video large, in its own window
+    big: bool,
 }
 
 /// Where the in-app updater has got to.

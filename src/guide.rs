@@ -1,0 +1,677 @@
+//! The Feature guide (Help > Feature guide): every feature with a short explanation, steps,
+//! a "Show me" button and, for the harder ones, a short silent clip.
+//!
+//! Clips are animated WebP files kept in the repository under guide/clips and downloaded the
+//! first time they're opened, so they don't make the app bigger.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// What "Show me" does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Go {
+    None,
+    Tool(crate::app::Tool),
+    Sketch,
+    Ai,
+    Overhangs,
+    SeeThrough,
+    Preview,
+    Check,
+    MakePrintable,
+    /// open a section of the Shapes panel ("big", "my", or a section name)
+    Library(&'static str),
+    /// open Big print for the selected part
+    BigPrint,
+    Shortcuts,
+    Import,
+    PictureTo3d,
+    Updates,
+}
+
+pub struct Feature {
+    pub title: &'static str,
+    /// one or two sentences: what it's for
+    pub what: &'static str,
+    pub steps: &'static [&'static str],
+    pub tip: &'static str,
+    pub go: Go,
+    /// clip name under guide/clips (without .webp)
+    pub clip: Option<&'static str>,
+    /// extra words people might search for
+    pub keywords: &'static str,
+}
+
+pub struct Section {
+    pub name: &'static str,
+    pub features: &'static [Feature],
+}
+
+use crate::app::Tool;
+
+pub const SECTIONS: &[Section] = &[
+    Section {
+        name: "Getting started",
+        features: &[
+            Feature {
+                title: "Find your way around",
+                what: "Shapes are on the left, the plate is in the middle and the Inspector (settings for whatever is selected) is on the right. The ribbon across the top holds the tools.",
+                steps: &[
+                    "Click a shape in the Shapes panel, or drag it onto the plate.",
+                    "Drag empty space to turn the view; right-drag to slide it; scroll to zoom.",
+                    "Click a part to select it. Its size, position and settings appear in the Inspector.",
+                    "Use Home, Top, Front… at the top right of the view to jump to a standard view.",
+                ],
+                tip: "Double-click a part to zoom in on it. F fits everything in view.",
+                go: Go::Shortcuts,
+                clip: Some("basics"),
+                keywords: "start begin view camera orbit zoom pan mouse",
+            },
+            Feature {
+                title: "Move, turn and resize",
+                what: "Drag a part to move it on the plate. The Move, Rotate and Scale buttons in the ribbon switch the on-screen handles; exact numbers go in the Inspector.",
+                steps: &[
+                    "Drag a part to slide it; it rides up onto other parts and snaps to their edges (pink lines).",
+                    "Drag a side handle to stretch just that side.",
+                    "Pick Rotate in the ribbon and drag a ring to turn it in 15° steps.",
+                    "Type exact W, D, H in the Inspector; tick Keep proportions to scale evenly.",
+                ],
+                tip: "Hold Shift while dragging to move freely without snapping. Alt-drag drags out a copy.",
+                go: Go::Tool(Tool::Select),
+                clip: None,
+                keywords: "move rotate scale size gizmo handles snap",
+            },
+            Feature {
+                title: "Holes and grouping",
+                what: "Any shape can be a hole. Group a hole with solid parts and it cuts away what it overlaps, like Tinkercad.",
+                steps: &[
+                    "Select a shape and choose Hole in the Inspector.",
+                    "Place it where you want the cut.",
+                    "Select it and the solid parts (Shift-click or drag a box), then Group (Ctrl+G).",
+                ],
+                tip: "Ungroup gets the pieces back. A group keeps each part's colour unless you turn that off.",
+                go: Go::None,
+                clip: None,
+                keywords: "hole cut boolean group ungroup combine subtract",
+            },
+            Feature {
+                title: "Undo, save and recovery",
+                what: "Ctrl+Z undoes, Ctrl+Y redoes. Projects save as .pforge files, and RoboForge keeps an automatic backup in case it closes unexpectedly.",
+                steps: &[
+                    "File > Save (Ctrl+S) to keep your design.",
+                    "File > Open recent to get back to recent projects.",
+                    "If RoboForge closed without saving, it offers to recover the backup next time.",
+                ],
+                tip: "Exporting a 3MF doesn't save the project — save the .pforge too.",
+                go: Go::None,
+                clip: None,
+                keywords: "save open undo redo backup autosave recover",
+            },
+        ],
+    },
+    Section {
+        name: "Shapes & library",
+        features: &[
+            Feature {
+                title: "The Shapes library",
+                what: "Basic shapes, ready-made parts, holiday ornaments, heads and animals and more, in sections that show one row until you open them.",
+                steps: &[
+                    "Type in Search parts… to find anything by name.",
+                    "Click a section button (Basic, Hardware, Holiday…) to jump to it.",
+                    "Click a section's title to see all of it.",
+                    "Recently used parts sit at the top.",
+                ],
+                tip: "Most parts have their own settings in the Inspector once added — teeth on a gear, text on a tag.",
+                go: Go::Library("Basic"),
+                clip: None,
+                keywords: "library parts search shapes sections recent",
+            },
+            Feature {
+                title: "My designs and categories",
+                what: "Save your own designs to reuse them, and sort them — with any built-in parts you like — into your own categories, such as Christmas.",
+                steps: &[
+                    "Select your design and click ★ Save to My Parts… in the Inspector.",
+                    "Click + New category under My designs to make one.",
+                    "Right-click a built-in part > Add to my category, or drag a design onto a category.",
+                ],
+                tip: "Saved designs keep their colours and settings.",
+                go: Go::Library("my"),
+                clip: None,
+                keywords: "my parts my designs category christmas save reuse",
+            },
+            Feature {
+                title: "3D text",
+                what: "Text as its own part, or raised or cut into the face of another part, flat or curved.",
+                steps: &[
+                    "For a text part: add Text from Basic shapes and type in the Inspector.",
+                    "For text on a part: click Text in the ribbon, then click the face.",
+                    "Choose Raised or Cut in, then the size and depth.",
+                ],
+                tip: "Two fonts are built in, with multiple lines and letter spacing.",
+                go: Go::Tool(Tool::SurfaceText),
+                clip: None,
+                keywords: "text letters words font name label engrave emboss",
+            },
+            Feature {
+                title: "Sketch your own shape",
+                what: "Draw an outline on a grid, then push it up into a solid or spin it round into a vase, knob or ring.",
+                steps: &[
+                    "Click Sketch in the ribbon.",
+                    "Click to place points; close the outline on the first point.",
+                    "Choose Extrude (straight up) or Revolve (spin round), set the size, and add it.",
+                ],
+                tip: "Curved points make smooth outlines — great for vases and handles.",
+                go: Go::Sketch,
+                clip: Some("sketch"),
+                keywords: "sketch draw outline extrude revolve vase lathe",
+            },
+            Feature {
+                title: "AI helper",
+                what: "Describe a design in plain English and your local model (or Claude) builds it from RoboForge parts.",
+                steps: &[
+                    "Click AI helper in the ribbon.",
+                    "Pick your model in its settings the first time.",
+                    "Describe what you want, e.g. \"a pegboard hook for a 25 mm pipe\".",
+                ],
+                tip: "It builds from real parts, so you can still adjust every piece afterwards.",
+                go: Go::Ai,
+                clip: None,
+                keywords: "ai helper llm claude ollama describe",
+            },
+            Feature {
+                title: "Pictures, logos and QR codes",
+                what: "Turn a photo into a lithophane, relief or colour plate, a lamp shade, a logo from an SVG, or a QR code plaque.",
+                steps: &[
+                    "File > Picture to 3D… for lithophanes, lamp shades, reliefs and colour plates.",
+                    "File > Logo from SVG… for a multi-colour logo.",
+                    "QR code plaques are in the Makers section of the Shapes panel.",
+                ],
+                tip: "Picture onto a part's surface (File menu) paints a picture onto any part in filament colours.",
+                go: Go::PictureTo3d,
+                clip: None,
+                keywords: "picture photo lithophane relief logo svg qr lamp shade",
+            },
+        ],
+    },
+    Section {
+        name: "Editing tools",
+        features: &[
+            Feature {
+                title: "Push / Pull a face",
+                what: "Extrude a flat face out, or cut it in, by an exact distance.",
+                steps: &[
+                    "Click Push/Pull in the ribbon.",
+                    "Click a flat face.",
+                    "Drag, or type the distance in the Inspector.",
+                ],
+                tip: "",
+                go: Go::Tool(Tool::PushPull),
+                clip: None,
+                keywords: "push pull extrude face",
+            },
+            Feature {
+                title: "Sculpt and Raise/Sink",
+                what: "Sculpt pushes, pulls and smooths a surface with a soft brush. Raise/Sink lifts or sinks an exact rectangle, circle or outline on a face.",
+                steps: &[
+                    "Click Sculpt in the ribbon and choose Pull out, Push in, Smooth, Flatten or Drag.",
+                    "Set the brush size and strength in the Inspector.",
+                    "Drag over the part; tick Mirror left ↔ right to do both sides at once. [ and ] change the brush size.",
+                ],
+                tip: "Raise/Sink is the precise one: use it for buttons, recesses and panels.",
+                go: Go::Tool(Tool::Sculpt),
+                clip: None,
+                keywords: "sculpt brush push pull smooth raise sink",
+            },
+            Feature {
+                title: "Snap faces and Lay flat",
+                what: "Snap faces joins two parts face to face. Lay flat turns a part so the face you click sits on the plate.",
+                steps: &[
+                    "Click Snap faces, click a face on the part to move, then a face to join it to.",
+                    "Click Lay flat, then the face that should go down.",
+                ],
+                tip: "",
+                go: Go::Tool(Tool::SnapFaces),
+                clip: None,
+                keywords: "snap faces join lay flat orient",
+            },
+            Feature {
+                title: "Edges, threads, splitting, hollowing",
+                what: "Round or bevel edges, add a screw thread, split a part into pieces with alignment pins, or hollow it out — all in the Inspector for the selected part.",
+                steps: &[
+                    "Select a part.",
+                    "Open Round / bevel edges, Add a thread, Split into pieces or Hollow it out in the Inspector.",
+                    "Set the options and apply. Ctrl+Z undoes it.",
+                ],
+                tip: "For anything bigger than the plate, use Big print instead of Split.",
+                go: Go::None,
+                clip: None,
+                keywords: "round bevel fillet chamfer thread screw split hollow",
+            },
+            Feature {
+                title: "Copies and arranging",
+                what: "Duplicate, make a row or circle of copies, align, mirror, and spread everything out on the plate.",
+                steps: &[
+                    "Edit > Pattern / array copies… for a line or circle of copies.",
+                    "Edit > Arrange all on plate spreads parts out.",
+                    "Make printable (ribbon) also turns parts onto their best face.",
+                ],
+                tip: "Ctrl+D duplicates the selection.",
+                go: Go::MakePrintable,
+                clip: None,
+                keywords: "duplicate copy array pattern align mirror arrange",
+            },
+            Feature {
+                title: "Measure",
+                what: "Measure distances between any two points on your parts.",
+                steps: &["Click Measure in the ribbon.", "Click two points."],
+                tip: "",
+                go: Go::Tool(Tool::Measure),
+                clip: None,
+                keywords: "measure distance ruler",
+            },
+        ],
+    },
+    Section {
+        name: "Colour",
+        features: &[
+            Feature {
+                title: "Filaments",
+                what: "Up to 24 filaments, matching the H2C's AMS. Set each one's colour and type to match your spools.",
+                steps: &[
+                    "Open Filaments in the right-hand panel.",
+                    "Click a swatch to change its colour, or pick from My Filaments.",
+                    "Select a part and click a filament to give it that colour.",
+                ],
+                tip: "",
+                go: Go::None,
+                clip: None,
+                keywords: "filament colour color ams spool",
+            },
+            Feature {
+                title: "Paint and fill",
+                what: "Paint colours straight onto a part with a round brush, or fill a whole area up to its sharp edges.",
+                steps: &[
+                    "Click Paint in the ribbon and choose a filament.",
+                    "Set the brush size; brush over the part. The surface refines itself under the brush.",
+                    "Click Fill, then click an area to fill it up to its edges.",
+                ],
+                tip: "The brush stays inside the edges it starts on. Refine for painting adds detail for very fine work.",
+                go: Go::Tool(Tool::Paint),
+                clip: Some("paint"),
+                keywords: "paint brush fill bucket colour eraser",
+            },
+            Feature {
+                title: "Colour by height",
+                what: "Stripes of colour at the heights you choose — easy multi-colour without painting.",
+                steps: &[
+                    "Select a part.",
+                    "Open Colour by height (stripes) in the Inspector.",
+                    "Add stripes and choose a filament for each.",
+                ],
+                tip: "",
+                go: Go::None,
+                clip: None,
+                keywords: "stripes height layers colour change",
+            },
+        ],
+    },
+    Section {
+        name: "Scans & big prints",
+        features: &[
+            Feature {
+                title: "Import a scan or model",
+                what: "Bring in STL, OBJ, PLY, GLB/glTF or 3MF files — with their colours when they have them.",
+                steps: &[
+                    "File > Import STL / OBJ / PLY / GLB / 3MF… or drag the file onto the window.",
+                    "From the MIRACO: export as PLY or OBJ (with its texture) to keep the colour.",
+                ],
+                tip: "Broken meshes? Edit > Repair selected mesh.",
+                go: Go::Import,
+                clip: None,
+                keywords: "import scan stl obj ply glb gltf 3mf miraco revopoint",
+            },
+            Feature {
+                title: "Big objects shelf",
+                what: "Free sample models to try big prints with, and a shelf for your own big scans, textures and all.",
+                steps: &[
+                    "Click Big objects in the Shapes panel.",
+                    "Click a sample to download it — it comes in at full size with Big print open.",
+                    "+ Add puts your own scans (even a zip from a museum site) on the shelf.",
+                ],
+                tip: "",
+                go: Go::Library("big"),
+                clip: Some("big-objects"),
+                keywords: "big objects samples avocado fish lantern bottle shelf",
+            },
+            Feature {
+                title: "Big print — cut into pieces",
+                what: "Tidy up a scan, set its final size, and cut it into numbered pieces that fit the H2C, with pins, magnets or a lip joining them.",
+                steps: &[
+                    "Select the part and open Big print in the Inspector.",
+                    "1 Tidy up: remove floating bits, fill holes, Smooth for blocky models, then Tidy up.",
+                    "2 Set the size under Size with Keep proportions ticked.",
+                    "3 Choose how many pieces each way; slide the orange cuts away from faces and details.",
+                    "4 Solid or hollow; 5 Pins, Magnets or Lip; Number the joining faces.",
+                    "Cut into pieces, then Print.",
+                ],
+                tip: "Each joining face is numbered like 3-7: this is piece 3 and it joins piece 7.",
+                go: Go::BigPrint,
+                clip: Some("big-print"),
+                keywords: "big print cut pieces scan large pins magnets lip tidy smooth",
+            },
+            Feature {
+                title: "Hollow skin pieces",
+                what: "Print big pieces as a skin instead of solid, using much less filament. Thick walls at the joins hold the pins, magnets or lip.",
+                steps: &[
+                    "In Big print step 4, choose Hollow skin.",
+                    "Set the skin thickness (4 mm is a good start).",
+                    "Keep Thick walls at the joins ticked.",
+                ],
+                tip: "The status line tells you how much plastic it saves.",
+                go: Go::BigPrint,
+                clip: Some("big-print"),
+                keywords: "hollow skin shell wall filament save",
+            },
+            Feature {
+                title: "Colour scans",
+                what: "Keeps a scan's colours and boils them down to the few filaments you choose.",
+                steps: &[
+                    "Import a colour scan (PLY or OBJ with texture, or GLB).",
+                    "Open Scan colours in the Inspector.",
+                    "Choose how many colours, and which filament prints each one.",
+                ],
+                tip: "Pick the same filament for two colours to merge them, e.g. a shadow into skin.",
+                go: Go::None,
+                clip: Some("colour-scan"),
+                keywords: "colour scan texture vertex colors palette",
+            },
+        ],
+    },
+    Section {
+        name: "Printing",
+        features: &[
+            Feature {
+                title: "Print check",
+                what: "Looks for anything that won't print well — holes in the mesh, thin walls, overhangs, floating parts, too many colours — and runs before every export.",
+                steps: &[
+                    "Click Check in the ribbon.",
+                    "Click an issue to see the faces it's about, highlighted in pink.",
+                ],
+                tip: "",
+                go: Go::Check,
+                clip: None,
+                keywords: "check problems errors watertight overhang thin",
+            },
+            Feature {
+                title: "Overhangs and supports",
+                what: "Shows faces that need support in orange, and roughly where the slicer's supports will go.",
+                steps: &[
+                    "Click Overhangs in the ribbon.",
+                    "Turn or lay the part flat to reduce orange areas.",
+                ],
+                tip: "Bambu Studio builds the real supports when it slices.",
+                go: Go::Overhangs,
+                clip: None,
+                keywords: "overhang support tree",
+            },
+            Feature {
+                title: "Print preview",
+                what: "Layer-by-layer preview with print time, grams per colour and colour-change estimates, plus Save time tips.",
+                steps: &[
+                    "Click Preview in the ribbon.",
+                    "Drag the layer slider to look through the print.",
+                ],
+                tip: "",
+                go: Go::Preview,
+                clip: None,
+                keywords: "preview layers time grams estimate",
+            },
+            Feature {
+                title: "Print and export",
+                what: "Print opens your design in Bambu Studio ready to slice, with the H2C, your colours and painted faces already set. Export saves the file instead.",
+                steps: &[
+                    "Click ▶ Print at the top right.",
+                    "In Bambu Studio, press Slice, then Print.",
+                ],
+                tip: "Every plate goes over in one project. 3MF, STL and OBJ are in the File menu for other slicers.",
+                go: Go::None,
+                clip: None,
+                keywords: "print export bambu studio slice 3mf stl",
+            },
+            Feature {
+                title: "See-through view",
+                what: "Makes every part see-through so you can check holes and hollows inside.",
+                steps: &["Click See-through in the ribbon, or press X."],
+                tip: "",
+                go: Go::SeeThrough,
+                clip: None,
+                keywords: "xray see through inside",
+            },
+        ],
+    },
+    Section {
+        name: "Updates",
+        features: &[Feature {
+            title: "Keeping RoboForge up to date",
+            what: "RoboForge checks for a newer version when it starts. A bar offers Update now: it downloads, swaps in the new version and asks you to restart.",
+            steps: &[
+                "Click Update now on the bar, then Restart now.",
+                "Help > Check for updates… looks any time and shows what's new.",
+            ],
+            tip: "Your designs and settings are kept. Turn the check off in the Help menu.",
+            go: Go::Updates,
+            clip: None,
+            keywords: "update upgrade new version release",
+        }],
+    },
+];
+
+/// Features matching a search, as (section, feature) indices.
+pub fn search(q: &str) -> Vec<(usize, usize)> {
+    let words: Vec<String> = q
+        .to_lowercase()
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let mut out = vec![];
+    for (si, s) in SECTIONS.iter().enumerate() {
+        for (fi, f) in s.features.iter().enumerate() {
+            let hay = format!(
+                "{} {} {} {} {}",
+                f.title,
+                f.what,
+                f.steps.join(" "),
+                f.keywords,
+                s.name
+            )
+            .to_lowercase();
+            if words.iter().all(|w| hay.contains(w.as_str())) {
+                out.push((si, fi));
+            }
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ clips
+
+const CLIP_BASE: &str =
+    "https://raw.githubusercontent.com/robertwrayscode/rust-printforge/main/guide/clips/";
+
+fn clip_cache(name: &str) -> Option<PathBuf> {
+    let d = crate::settings::dir()?.join("Guide clips");
+    let _ = std::fs::create_dir_all(&d);
+    Some(d.join(format!("{name}-{}.webp", env!("CARGO_PKG_VERSION"))))
+}
+
+/// The clip's bytes: from the cache, or downloaded (and cached).
+pub fn fetch_clip(name: &str) -> Result<Vec<u8>, String> {
+    // a local copy next to the source (when run from the repository) wins
+    let local = PathBuf::from("guide/clips").join(format!("{name}.webp"));
+    if let Ok(b) = std::fs::read(&local) {
+        return Ok(b);
+    }
+    if let Some(p) = clip_cache(name) {
+        if let Ok(b) = std::fs::read(&p) {
+            return Ok(b);
+        }
+    }
+    let agent = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_global(Some(Duration::from_secs(120)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut resp = agent
+        .get(&format!("{CLIP_BASE}{name}.webp"))
+        .header("User-Agent", "RoboForge")
+        .call()
+        .map_err(|e| format!("Couldn't download the video ({e})."))?;
+    if resp.status().as_u16() >= 400 {
+        return Err(format!(
+            "Couldn't download the video (GitHub answered {}).",
+            resp.status().as_u16()
+        ));
+    }
+    let b = resp
+        .body_mut()
+        .with_config()
+        .limit(60 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| e.to_string())?;
+    if let Some(p) = clip_cache(name) {
+        let _ = std::fs::write(p, &b);
+    }
+    Ok(b)
+}
+
+/// Plays an animated WebP a frame at a time, decoding as it goes (so a long clip doesn't sit
+/// in memory as hundreds of pictures).
+pub struct Player {
+    bytes: std::sync::Arc<Vec<u8>>,
+    frames: Option<Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>>,
+    pub size: [usize; 2],
+    pub current: Option<egui::ColorImage>,
+    /// when the current frame should give way to the next
+    due: f64,
+    pub paused: bool,
+}
+
+impl Player {
+    pub fn new(bytes: Vec<u8>) -> Result<Player, String> {
+        let mut p = Player {
+            bytes: std::sync::Arc::new(bytes),
+            frames: None,
+            size: [0, 0],
+            current: None,
+            due: 0.0,
+            paused: false,
+        };
+        p.restart()?;
+        p.advance(0.0);
+        if p.current.is_none() {
+            return Err("The video couldn't be played.".into());
+        }
+        Ok(p)
+    }
+
+    fn restart(&mut self) -> Result<(), String> {
+        use image::AnimationDecoder;
+        let cur = std::io::Cursor::new(SharedBytes(self.bytes.clone()));
+        let dec = image::codecs::webp::WebPDecoder::new(cur)
+            .map_err(|e| format!("The video couldn't be played ({e})."))?;
+        self.frames = Some(Box::new(dec.into_frames().into_iter()));
+        Ok(())
+    }
+
+    /// Move on to the frame for time `now` (seconds). Returns true when the picture changed.
+    pub fn advance(&mut self, now: f64) -> bool {
+        if self.paused || (self.current.is_some() && now < self.due) {
+            return false;
+        }
+        for _ in 0..2 {
+            let next = self.frames.as_mut().and_then(|f| f.next());
+            match next {
+                Some(Ok(fr)) => {
+                    let (n, d) = fr.delay().numer_denom_ms();
+                    let delay = if d == 0 {
+                        0.1
+                    } else {
+                        (n as f64 / d as f64 / 1000.0).max(0.02)
+                    };
+                    let buf = fr.into_buffer();
+                    self.size = [buf.width() as usize, buf.height() as usize];
+                    self.current = Some(egui::ColorImage::from_rgba_unmultiplied(
+                        self.size,
+                        buf.as_raw(),
+                    ));
+                    self.due = now.max(self.due) + delay;
+                    if self.due < now {
+                        self.due = now + delay;
+                    }
+                    return true;
+                }
+                _ => {
+                    // end of the clip: start again
+                    if self.restart().is_err() {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+struct SharedBytes(std::sync::Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_by_title_and_keyword() {
+        let r = search("lip");
+        assert!(
+            r.iter()
+                .any(|(s, f)| SECTIONS[*s].features[*f].title.starts_with("Big print"))
+        );
+        let r = search("paint");
+        assert!(
+            r.iter()
+                .any(|(s, f)| SECTIONS[*s].features[*f].title == "Paint and fill")
+        );
+        assert_eq!(
+            search("").len(),
+            SECTIONS.iter().map(|s| s.features.len()).sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn plays_an_animated_webp() {
+        // two frames, 4 x 2, made with the image crate's own encoder is not available for
+        // animation, so this uses a tiny clip made by ffmpeg when present
+        let p = std::path::Path::new("guide/clips/basics.webp");
+        if let Ok(b) = std::fs::read(p) {
+            let mut pl = Player::new(b).unwrap();
+            assert!(pl.size[0] > 0);
+            let mut changed = 0;
+            for i in 1..50 {
+                if pl.advance(i as f64 * 0.5) {
+                    changed += 1;
+                }
+            }
+            assert!(changed > 10);
+        }
+    }
+}

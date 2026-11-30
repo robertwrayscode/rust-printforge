@@ -2,6 +2,20 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.26.0 — 2026-11-29
+- **Feature guide** (Help > Feature guide): every feature in one place, grouped into
+  Getting started, Shapes & library, Editing tools, Colour, Scans & big prints, Printing and
+  Updates. Each has a short explanation, numbered steps, a tip and a **Show me** button that
+  opens the tool or panel. Search finds features by any word; Back / Next walks through them
+  all.
+- **Short videos** for the trickier features (find your way around, sketching, painting,
+  Big objects, Big print with hollow skins and lip joints, colour scans): silent clips with
+  captions that loop in the guide, with Pause and **Show bigger**. They download the first
+  time you open them, so the app stays small.
+- A "New to RoboForge?" card on first start offers the guide.
+- Tidy up sets the part back on the plate after smoothing; the hollow-skin note talks about
+  the lip when Lip is chosen.
+
 ## 1.25.0 — 2026-11-29
 - **Updates itself.** RoboForge checks GitHub for a newer version when it starts (turn it off
   in the Help menu). A bar offers **Update now**: it downloads the new version, puts it in
