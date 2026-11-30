@@ -14,6 +14,8 @@ pub struct CleanOptions {
     pub fill_holes: bool,
     /// target triangle count (0 = keep all)
     pub target_tris: usize,
+    /// round off a blocky, low-poly model: split its triangles, then smooth
+    pub smooth: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -24,6 +26,8 @@ pub struct CleanReport {
     pub holes_filled: usize,
     /// overlapping pieces joined into one
     pub parts_joined: usize,
+    /// smoothed (and how many triangles it had just before)
+    pub smoothed: bool,
     pub closed: bool,
 }
 
@@ -101,6 +105,11 @@ pub fn clean(m: &Mesh, o: &CleanOptions) -> (Mesh, CleanReport) {
             }
         }
     }
+    if o.smooth {
+        let cap = if o.target_tris > 0 { o.target_tris } else { 400_000 };
+        m = smooth(&m, cap);
+        rep.smoothed = true;
+    }
     if o.target_tris > 0 && m.tris.len() > o.target_tris {
         let before = m.clone();
         m = simplify(&m, o.target_tris);
@@ -115,6 +124,50 @@ pub fn clean(m: &Mesh, o: &CleanOptions) -> (Mesh, CleanReport) {
     rep.tris_after = m.tris.len();
     rep.closed = crate::tools::is_closed(&m);
     (m, rep)
+}
+
+/// Round off a blocky model: split every triangle into four until the triangles are small
+/// (or there would be more than `cap`), then smooth. Each new triangle keeps its colour.
+pub fn smooth(m: &Mesh, cap: usize) -> Mesh {
+    let mut m = m.clone();
+    let diag = m.bounds().size().length().max(1.0);
+    loop {
+        let n = m.tris.len().max(1);
+        let edge: f64 = m.tris.iter().map(|t| m.verts[t[0] as usize].distance(m.verts[t[1] as usize])).sum::<f64>() / n as f64;
+        if m.tris.len() * 4 > cap || edge < diag / 250.0 {
+            break;
+        }
+        // smoothing after each split works like Loop subdivision: the old flat faces and
+        // corners blend away instead of just being cut finer
+        m = subdivide(&m);
+        crate::shell::taubin(&mut m, 3);
+    }
+    crate::shell::taubin(&mut m, 4);
+    m
+}
+
+/// Split each triangle into four at its edge midpoints (shared edges share their midpoint).
+fn subdivide(m: &Mesh) -> Mesh {
+    let mut out = Mesh::new();
+    for v in &m.verts {
+        out.add_vert(*v);
+    }
+    let mut mid: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut get = |out: &mut Mesh, a: u32, b: u32| -> u32 {
+        let k = if a < b { (a, b) } else { (b, a) };
+        *mid.entry(k).or_insert_with(|| out.add_vert((m.verts[a as usize] + m.verts[b as usize]) * 0.5))
+    };
+    for (i, t) in m.tris.iter().enumerate() {
+        let (a, b, c) = (t[0], t[1], t[2]);
+        let ab = get(&mut out, a, b);
+        let bc = get(&mut out, b, c);
+        let ca = get(&mut out, c, a);
+        for tri in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+            out.add_tri(tri[0], tri[1], tri[2]);
+            *out.colors.last_mut().unwrap() = m.colors[i];
+        }
+    }
+    out
 }
 
 fn drop_degenerate(m: &mut Mesh) {
@@ -266,6 +319,8 @@ pub enum Joint {
     Pins { d: f64, depth: f64 },
     /// round magnets: diameter, thickness (one magnet in each piece)
     Magnets { d: f64, thick: f64 },
+    /// a raised lip on one piece that sits in a groove in the other: lip width, height
+    Lip { w: f64, h: f64 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -472,6 +527,107 @@ fn label_cutter(text: &str, at: DVec3, axis: usize, side: f64, h: f64, depth: f6
     m
 }
 
+/// The lip on one face (to add to the lower piece) and the groove for it (to cut from the
+/// upper one). The lip is the part's cross-section between `a` and `b` mm in from the
+/// outside, `h` tall; the groove is `gap` bigger all round. None when there's no room.
+#[allow(clippy::too_many_arguments)]
+fn lip_for_face(m: &Mesh, bvh: &Bvh, f: &Face, a: f64, b: f64, h: f64, gap: f64, keep_out: &[(DVec3, f64)]) -> Option<(Mesh, Mesh)> {
+    let (u, v) = other_axes(f.axis);
+    let (r0, r1) = f.rect;
+    // clip the face to the part
+    let pb = m.bounds();
+    let lo = DVec2::new(r0.x.max(pb.min[u]), r0.y.max(pb.min[v]));
+    let hi = DVec2::new(r1.x.min(pb.max[u]), r1.y.min(pb.max[v]));
+    if hi.x - lo.x < 2.0 * b || hi.y - lo.y < 2.0 * b {
+        return None;
+    }
+    let pad = b + 3.0;
+    let size = hi - lo + DVec2::splat(2.0 * pad);
+    let cell = (size.x * size.y / 1.5e6).sqrt().max(0.3);
+    let (nx, ny) = ((size.x / cell).ceil() as usize + 1, (size.y / cell).ceil() as usize + 1);
+    let origin = lo - DVec2::splat(pad);
+    let n = nx * ny;
+    // how deep each spot is inside the part, at a few heights through the lip
+    let depth_at = |z: f64| -> Vec<f64> {
+        let mut mask = vec![false; n];
+        let dir = axis_vec(u);
+        for j in 0..ny {
+            let mut o = DVec3::ZERO;
+            o[u] = origin.x - 1.0;
+            o[v] = origin.y + (j as f64 + 0.5) * cell + 0.0071 * cell;
+            o[f.axis] = z + 0.0013;
+            let start = o[u];
+            let mut hits = vec![];
+            let mut skip = None;
+            for _ in 0..512 {
+                match bvh.raycast(m, o, dir, skip) {
+                    Some((t, tri)) => {
+                        o += dir * (t + 1e-7);
+                        hits.push(o[u] - start);
+                        skip = Some(tri);
+                    }
+                    None => break,
+                }
+            }
+            hits.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+            if hits.len() % 2 == 1 {
+                continue; // can't tell: leave the row out
+            }
+            for i in 0..nx {
+                let x = origin.x + (i as f64 + 0.5) * cell - start;
+                mask[j * nx + i] = hits.iter().filter(|t| **t < x).count() % 2 == 1;
+            }
+        }
+        let mut fld = crate::makers::Field { nx, ny, origin, cell, v: vec![0.0; n] };
+        fld.set_from_mask(&mask);
+        fld.v.iter().map(|d| -d).collect()
+    };
+    let zs = [f.at + 0.2, f.at + h * 0.5, f.at + h + gap];
+    let depths: Vec<Vec<f64>> = zs.iter().map(|z| depth_at(*z)).collect();
+    let make = |da: f64, db: f64, inset: f64, clear: f64| -> Vec<bool> {
+        (0..n)
+            .map(|k| {
+                let (i, j) = (k % nx, k / nx);
+                let p = origin + DVec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
+                if p.x < r0.x + inset || p.x > r1.x - inset || p.y < r0.y + inset || p.y > r1.y - inset {
+                    return false;
+                }
+                if keep_out.iter().any(|(c, r)| DVec2::new(c[u], c[v]).distance(p) < r + clear) {
+                    return false;
+                }
+                depths.iter().all(|d| d[k] >= da && d[k] <= db)
+            })
+            .collect()
+    };
+    let lip_mask = make(a, b, 0.6 + gap, 1.0 + gap);
+    if lip_mask.iter().filter(|x| **x).count() as f64 * cell * cell < 20.0 {
+        return None;
+    }
+    let groove_mask = make(a - gap, b + gap, 0.6, 1.0);
+    let to_mesh = |mask: &[bool], z0: f64, z1: f64| -> Mesh {
+        let mut fld = crate::makers::Field { nx, ny, origin, cell, v: vec![0.0; n] };
+        fld.set_from_mask(mask);
+        let groups = crate::shapes::nest_contours(fld.contours(0.0));
+        let mut mm = crate::shapes::extrude(&groups, z0, z1);
+        for p in &mut mm.verts {
+            let q = *p;
+            let mut r = DVec3::ZERO;
+            r[u] = q.x;
+            r[v] = q.y;
+            r[f.axis] = q.z;
+            *p = r;
+        }
+        crate::shapes::orient_outward(&mut mm);
+        mm
+    };
+    let lip = to_mesh(&lip_mask, f.at - 0.3, f.at + h);
+    let groove = to_mesh(&groove_mask, f.at - 0.5, f.at + h + gap);
+    if lip.tris.is_empty() || groove.tris.is_empty() || !crate::tools::is_closed(&lip) {
+        return None;
+    }
+    Some((lip, groove))
+}
+
 /// Cut the part into the pieces of `plan`. `progress(done, total)` is called as pieces finish.
 pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize)) -> Result<CutResult, String> {
     let b = m.bounds();
@@ -545,13 +701,16 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
         Joint::None => (0.0, 0.0),
         Joint::Pins { d, depth } => (d / 2.0 + o.gap, depth + 0.5),
         Joint::Magnets { d, thick } => (d / 2.0 + o.gap, thick + 0.3),
+        Joint::Lip { h, .. } => (0.0, h + o.gap),
     };
+    // spots on each face a lip must keep clear of (pins, numbers): (face, centre, radius)
+    let mut keep_out: Vec<(usize, DVec3, f64)> = vec![];
     let mut holes: Vec<Vec<Mesh>> = vec![vec![]; ncell];
     let mut joints = 0;
     let mut unlabelled = 0;
     // solid pads (shell mode) that pins and labels sit in
     let mut pads: Vec<Vec<Mesh>> = vec![vec![]; ncell];
-    for f in &faces {
+    for (fi, f) in faces.iter().enumerate() {
         match o.shell {
             None => {
                 let need = if jr > 0.0 { jr + 2.0 } else { 4.0 };
@@ -575,6 +734,7 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                                 .filter(|(p, d)| *d >= half_w.max(h * 0.6) + 0.5 && pins.iter().all(|q| q.distance(*p) >= jr + half_w + 1.0))
                                 .max_by(|a, b| a.1.total_cmp(&b.1));
                             if let Some((p, _)) = spot {
+                                keep_out.push((fi, *p, half_w + 0.5));
                                 let c = label_cutter(&text, *p, f.axis, side, h, 0.6);
                                 if !c.tris.is_empty() {
                                     holes[cellid].push(c);
@@ -644,6 +804,7 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                     let spot = spot.as_ref();
                     match spot {
                         Some((p, _)) => {
+                            keep_out.push((fi, *p, reach + 0.5));
                             let (u, w) = other_axes(f.axis);
                             let mut lo3 = *p;
                             let mut hi3 = *p;
@@ -667,6 +828,33 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                         }
                         None => unlabelled += 2,
                     }
+                }
+            }
+        }
+    }
+    // lips: a band just inside the outside of each joining face, standing up from the lower
+    // piece into a matching groove in the upper one
+    let mut lips: Vec<Vec<Mesh>> = vec![vec![]; ncell];
+    if let Joint::Lip { w, h } = o.joint {
+        let wall = match o.shell {
+            None => f64::INFINITY,
+            Some(t) => {
+                if o.rims {
+                    rim_size(t, jr, jdepth).0
+                } else {
+                    t
+                }
+            }
+        };
+        let a = 1.2 + o.gap;
+        let lw = w.min(wall - a - o.gap - 1.0);
+        if lw >= 1.2 {
+            for (fi, f) in faces.iter().enumerate() {
+                let ko: Vec<(DVec3, f64)> = keep_out.iter().filter(|k| k.0 == fi).map(|k| (k.1, k.2)).collect();
+                if let Some((lip, groove)) = lip_for_face(m, &bvh, f, a, a + lw, h, o.gap, &ko) {
+                    lips[f.lo].push(lip);
+                    holes[f.hi].push(groove);
+                    joints += 1;
                 }
             }
         }
@@ -751,6 +939,14 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                 let mut sol = solids.clone();
                 sol.extend(pads[c].iter().cloned());
                 let mut piece = crate::csg::combine(&sol, &cutters).mesh;
+                if !lips[c].is_empty() && !piece.tris.is_empty() {
+                    let mut with = vec![piece.clone()];
+                    with.extend(lips[c].iter().cloned());
+                    let r = crate::csg::combine(&with, &[]);
+                    if r.warnings.is_empty() && !r.mesh.tris.is_empty() {
+                        piece = r.mesh;
+                    }
+                }
                 if coloured {
                     // new faces (inside of the skin, cut faces, pads) take the colour of the
                     // outside nearest them, so a colour scan adds no extra colour changes
@@ -869,12 +1065,72 @@ mod tests {
     }
 
     #[test]
+    fn smoothing_rounds_off_a_blocky_ball() {
+        // a 20-sided ball, 100 mm across
+        let s = crate::shapes::Shape::Sphere { steps: 6 }.generate(DVec3::splat(100.0));
+        let (c, rep) = clean(&s, &CleanOptions { remove_scraps: true, fill_holes: true, target_tris: 0, smooth: true });
+        assert!(rep.smoothed && rep.closed);
+        assert!(c.tris.len() > s.tris.len() * 16, "{} -> {}", s.tris.len(), c.tris.len());
+        // corners pulled in: every point lies closer to a sphere than before
+        let ctr = c.bounds().center();
+        let r: Vec<f64> = c.verts.iter().map(|p| p.distance(ctr)).collect();
+        let mean = r.iter().sum::<f64>() / r.len() as f64;
+        let spread = r.iter().map(|x| (x - mean).abs()).fold(0.0, f64::max) / mean;
+        let ctr0 = s.bounds().center();
+        let r0: Vec<f64> = s.tris.iter().map(|t| ((s.verts[t[0] as usize] + s.verts[t[1] as usize] + s.verts[t[2] as usize]) / 3.0).distance(ctr0)).chain(s.verts.iter().map(|p| p.distance(ctr0))).collect();
+        let mean0 = r0.iter().sum::<f64>() / r0.len() as f64;
+        let spread0 = r0.iter().map(|x| (x - mean0).abs()).fold(0.0, f64::max) / mean0;
+        assert!(spread < spread0 * 0.5, "{spread} vs {spread0}");
+        assert!((c.volume() - s.volume()).abs() / s.volume() < 0.08, "{} vs {}", c.volume(), s.volume());
+    }
+
+    #[test]
+    fn lips_fit_their_grooves() {
+        let m = tall_box();
+        let plan = Plan { cuts: [vec![], vec![], vec![250.0]] };
+        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: None, rims: false };
+        let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
+        assert_eq!(r.pieces.len(), 2);
+        assert_eq!(r.joints, 1);
+        let lower = r.pieces.iter().find(|p| p.number == 1).unwrap();
+        let upper = r.pieces.iter().find(|p| p.number == 2).unwrap();
+        for p in &r.pieces {
+            assert!(crate::tools::is_closed(&p.mesh), "piece {} not closed", p.number);
+        }
+        // the lip stands 4 mm above the cut, and the upper piece has lost a bit more than it
+        assert!((lower.mesh.bounds().max.z - 254.0).abs() < 0.05, "{}", lower.mesh.bounds().max.z);
+        let gained = lower.mesh.volume() - 120.0 * 80.0 * 250.0;
+        let lost = 120.0 * 80.0 * 250.0 - upper.mesh.volume();
+        // a 3 mm wide band round a 120 x 80 face, 4 mm tall: about 4,600 mm³
+        assert!(gained > 3500.0 && gained < 5500.0, "{gained}");
+        assert!(lost > gained, "{lost} vs {gained}");
+        // the lip stays inside the part's outline
+        let lb = lower.mesh.bounds();
+        assert!(lb.min.x >= -60.0 - 1e-6 && lb.max.x <= 60.0 + 1e-6);
+    }
+
+    #[test]
+    fn hollow_pieces_get_lips_in_the_thick_wall() {
+        let s = crate::shapes::Shape::Sphere { steps: 96 }.generate(DVec3::splat(300.0));
+        let plan = Plan { cuts: [vec![], vec![], vec![150.0]] };
+        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: true };
+        let r = cut(&s, &plan, &o, &|_, _| {}).unwrap();
+        assert_eq!(r.pieces.len(), 2);
+        assert_eq!(r.joints, 1);
+        for p in &r.pieces {
+            assert!(crate::tools::is_closed(&p.mesh), "piece {} not closed", p.number);
+        }
+        let lower = r.pieces.iter().find(|p| p.number == 1).unwrap();
+        assert!(lower.mesh.bounds().max.z > 153.5, "{}", lower.mesh.bounds().max.z);
+    }
+
+    #[test]
     fn holes_get_filled() {
         let mut m = crate::parts::cube(DVec3::ZERO, DVec3::splat(20.0));
         // knock out two triangles to make a hole
         m.tris.truncate(m.tris.len() - 2);
         m.colors.truncate(m.tris.len());
-        let (c, rep) = clean(&m, &CleanOptions { remove_scraps: true, fill_holes: true, target_tris: 0 });
+        let (c, rep) = clean(&m, &CleanOptions { remove_scraps: true, fill_holes: true, target_tris: 0, smooth: false });
         assert_eq!(rep.holes_filled, 1);
         assert!(rep.closed && crate::tools::is_closed(&c));
     }

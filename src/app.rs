@@ -3567,6 +3567,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.big.scraps, "Remove floating bits");
             ui.checkbox(&mut self.big.fill, "Fill holes");
+            ui.checkbox(&mut self.big.smooth, "Smooth").on_hover_text("Round off a blocky, low-poly model: its triangles are split up and the surface smoothed. Also softens sharp edges, so leave it off for crisp, boxy shapes.");
         });
         ui.horizontal(|ui| {
             ui.label("Detail");
@@ -3575,12 +3576,13 @@ impl App {
             }
         });
         ui.add(egui::Slider::new(&mut self.big.base_mm, 0.0..=40.0).text("flat base: slice off bottom (mm)"));
-        if ui.add_enabled(!busy, egui::Button::new("Tidy up")).on_hover_text("Weld, remove scraps, close holes, reduce triangles and flatten the base. Ctrl+Z undoes it.").clicked() {
+        if ui.add_enabled(!busy, egui::Button::new("Tidy up")).on_hover_text("Weld, remove scraps, close holes, smooth if ticked, reduce triangles and flatten the base. Ctrl+Z undoes it.").clicked() {
             self.start_big_clean(id);
         }
         if let Some(r) = &self.big.report {
             let txt = format!(
-                "{}{}{}",
+                "{}{}{}{}",
+                if r.smoothed { "Smoothed. " } else { "" },
                 if r.holes_filled > 0 { format!("Filled {} hole{}. ", r.holes_filled, if r.holes_filled == 1 { "" } else { "s" }) } else { String::new() },
                 if r.scraps_removed > 0 { format!("Removed {} floating bit{}. ", r.scraps_removed, if r.scraps_removed == 1 { "" } else { "s" }) } else { String::new() } + &if r.parts_joined > 1 { format!("Joined {} overlapping parts. ", r.parts_joined) } else { String::new() },
                 if r.tris_after < r.tris_before { format!("{} down to {} triangles.", group_digits(r.tris_before), group_digits(r.tris_after)) } else { format!("{} triangles.", group_digits(r.tris_after)) }
@@ -3661,11 +3663,15 @@ impl App {
             let (jr, jd) = match self.big.joint {
                 0 => (self.big.pin_d / 2.0 + 0.15, self.big.pin_depth + 0.5),
                 1 => (self.big.mag_d / 2.0 + 0.1, self.big.mag_t + 0.3),
+                3 => (0.0, self.big.lip_h + 0.15),
                 _ => (0.0, 0.0),
             };
             let (rt, rh) = crate::bigprint::rim_size(self.big.skin, jr, jd);
             ui.checkbox(&mut self.big.rims, format!("Thick walls at the joins ({rt:.0} mm for {rh:.0} mm each side of a cut)"))
-                .on_hover_text("The skin is made thick enough along every cut for the pins or magnets to sit inside the wall itself. Steadier joins and more to glue; uses a little more plastic.");
+                .on_hover_text("The skin is made thick enough along every cut for the pins, magnets or lip to sit inside the wall itself. Steadier joins and more to glue; uses a little more plastic.");
+            if self.big.joint == 3 && !self.big.rims && self.big.skin < 5.0 {
+                ui.label(RichText::new("⚠ A lip needs a wall at least 5 mm thick: tick Thick walls at the joins, or no lips will be made.").small().color(crate::theme::warn()));
+            }
             ui.label(RichText::new(if self.big.rims { "Pins sit inside the thick wall at each join; numbers go on small tabs. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." } else { "Pins and numbers sit in small solid pads inside the skin. Parts thinner than two skins stay solid. Supports inside a piece come out through its open side." }).small().weak());
         }
         ui.add_space(6.0);
@@ -3673,6 +3679,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.big.joint, 0, "Pins");
             ui.radio_value(&mut self.big.joint, 1, "Magnets");
+            ui.radio_value(&mut self.big.joint, 3, "Lip").on_hover_text("A raised lip round the edge of one piece slots into a groove in the next");
             ui.radio_value(&mut self.big.joint, 2, "Glue only");
         });
         match self.big.joint {
@@ -3688,6 +3695,11 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.big.mag_t).range(1.0..=10.0).speed(0.1).suffix(" mm thick"));
                 });
                 ui.label(RichText::new("One pocket on each side of a joint: press or glue in a magnet, checking the poles attract before the glue sets. Lets you take the model apart again.").small().weak());
+            }
+            3 => {
+                ui.add(egui::Slider::new(&mut self.big.lip_w, 1.5..=5.0).text("lip width (mm)").fixed_decimals(1));
+                ui.add(egui::Slider::new(&mut self.big.lip_h, 2.0..=8.0).text("lip height (mm)").fixed_decimals(1));
+                ui.label(RichText::new("The lower (or left, or front) piece gets a lip just inside its outside edge; the piece it joins gets a matching groove. The pieces line up by themselves and the seam is harder to see. Glue in the groove.").small().weak());
             }
             _ => {}
         }
@@ -3893,7 +3905,7 @@ impl App {
         let Some(o) = self.doc.find(id).cloned() else { return };
         let mut wm = self.cache.world_mesh(&o);
         wm.fill_unset_color(o.color);
-        let opts = crate::bigprint::CleanOptions { remove_scraps: self.big.scraps, fill_holes: self.big.fill, target_tris: [150_000, 300_000, 600_000, 0][self.big.detail.min(3)] };
+        let opts = crate::bigprint::CleanOptions { remove_scraps: self.big.scraps, fill_holes: self.big.fill, target_tris: [150_000, 300_000, 600_000, 0][self.big.detail.min(3)], smooth: self.big.smooth };
         let base = self.big.base_mm;
         let progress = Arc::new(std::sync::Mutex::new((0, 0, "Tidying up the scan…".to_string())));
         let (tx, rx) = mpsc::channel();
@@ -3915,6 +3927,7 @@ impl App {
         let joint = match self.big.joint {
             0 => crate::bigprint::Joint::Pins { d: self.big.pin_d, depth: self.big.pin_depth },
             1 => crate::bigprint::Joint::Magnets { d: self.big.mag_d, thick: self.big.mag_t },
+            3 => crate::bigprint::Joint::Lip { w: self.big.lip_w, h: self.big.lip_h },
             _ => crate::bigprint::Joint::None,
         };
         let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels, shell: if self.big.hollow { Some(self.big.skin) } else { None }, rims: self.big.rims };
@@ -4006,6 +4019,10 @@ impl App {
                 let jt = match joint {
                     crate::bigprint::Joint::Pins { .. } => format!(", {pins} pins to print"),
                     crate::bigprint::Joint::Magnets { d, thick } => format!(", needs {} magnets ({d:.0} × {thick:.0} mm)", r.joints * 2),
+                    crate::bigprint::Joint::Lip { .. } => {
+                        let faces = r.joints;
+                        format!(", lips on {faces} join{}", if faces == 1 { "" } else { "s" })
+                    }
                     crate::bigprint::Joint::None => String::new(),
                 };
                 let saved = if r.volume < r.solid_volume * 0.8 { format!(" The skin uses about {:.0}% of the plastic of solid pieces.", 100.0 * r.volume / r.solid_volume.max(1.0)) } else { String::new() };
@@ -8184,6 +8201,7 @@ pub static PENDING_IMPORT: std::sync::Mutex<Option<io::ImportResult>> = std::syn
 struct BigPrint {
     scraps: bool,
     fill: bool,
+    smooth: bool,
     detail: usize,
     base_mm: f64,
     /// (object, cut plan, the object's bounds when planned)
@@ -8193,6 +8211,8 @@ struct BigPrint {
     pin_depth: f64,
     mag_d: f64,
     mag_t: f64,
+    lip_w: f64,
+    lip_h: f64,
     labels: bool,
     /// hollow skin pieces instead of solid ones
     hollow: bool,
@@ -8209,7 +8229,7 @@ struct BigPrint {
 
 impl Default for BigPrint {
     fn default() -> Self {
-        BigPrint { scraps: true, fill: true, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
+        BigPrint { scraps: true, fill: true, smooth: false, lip_w: 3.0, lip_h: 4.0, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
     }
 }
 

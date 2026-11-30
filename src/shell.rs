@@ -276,7 +276,7 @@ pub fn shell(m: &Mesh, t: f64) -> Result<Mesh, String> {
     Ok(r.mesh)
 }
 
-fn taubin(m: &mut Mesh, rounds: usize) {
+pub(crate) fn taubin(m: &mut Mesh, rounds: usize) {
     let n = m.verts.len();
     let mut nb: Vec<Vec<u32>> = vec![vec![]; n];
     for t in &m.tris {

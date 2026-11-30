@@ -2,6 +2,16 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.24.0 — 2026-11-29
+- **Smooth** in Big print → Tidy up: rounds off blocky, low-poly models (like the giant
+  avocado). Triangles are split and the surface smoothed a step at a time, like Loop
+  subdivision; colours stay put. Leave it off for crisp, boxy shapes.
+- **Lip joints** in Big print: a raised lip just inside the outside edge of one piece slots
+  into a matching groove in the next, so pieces line up by themselves and the seam is harder
+  to see. Lip width and height are adjustable; the groove uses your fit gap. Lips skip pin
+  spots and number tabs. Works on solid pieces and on hollow skins with thick walls at the
+  joins.
+
 ## 1.23.0 — 2026-11-29
 - **Big objects** shelf in the Shapes panel (and a "Big objects" shortcut):
   - Free CC0 sample models to try Big print with: a giant avocado, a barramundi fish, a
