@@ -251,9 +251,80 @@ pub fn inner_solid(fl: &Field, depth: f64, target: usize) -> Mesh {
         }
     }
     // the voxel grid leaves little terraces; smooth them out (Taubin, so it doesn't shrink)
+    let before = out.verts.clone();
     taubin(&mut out, 6);
+    unfold(&mut out, Some(&before));
     crate::shapes::orient_outward(&mut out);
     out
+}
+
+/// Edges where the surface folds back on itself: the two triangles on it face (nearly)
+/// opposite ways, leaving a paper-thin fin that can't print and confuses the print check.
+pub(crate) fn fold_vertices(m: &Mesh) -> Vec<u32> {
+    let normals: Vec<DVec3> = (0..m.tris.len()).map(|t| m.tri_normal_area(t).0).collect();
+    let mut edge: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut out = vec![];
+    for (ti, t) in m.tris.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(&o) = edge.get(&key) {
+                if normals[o as usize].dot(normals[ti]) < -0.5 {
+                    out.extend([a, b]);
+                    let ot = m.tris[o as usize];
+                    out.extend(ot.iter().copied());
+                    out.extend(t.iter().copied());
+                }
+            } else {
+                edge.insert(key, ti as u32);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Take the folds out of a surface: put the vertices around each fold back where they were
+/// before smoothing (when that's known), otherwise relax them towards their neighbours.
+pub(crate) fn unfold(m: &mut Mesh, before: Option<&[DVec3]>) {
+    let mut nb: Vec<Vec<u32>> = vec![];
+    for round in 0..12 {
+        let bad = fold_vertices(m);
+        if bad.is_empty() {
+            return;
+        }
+        match before {
+            Some(b) if round < 4 && b.len() == m.verts.len() => {
+                for &v in &bad {
+                    m.verts[v as usize] = b[v as usize];
+                }
+            }
+            _ => {
+                if nb.is_empty() {
+                    nb = vec![vec![]; m.verts.len()];
+                    for t in &m.tris {
+                        for k in 0..3 {
+                            let (a, c) = (t[k], t[(k + 1) % 3]);
+                            if !nb[a as usize].contains(&c) {
+                                nb[a as usize].push(c);
+                            }
+                            if !nb[c as usize].contains(&a) {
+                                nb[c as usize].push(a);
+                            }
+                        }
+                    }
+                }
+                let old = m.verts.clone();
+                for &v in &bad {
+                    let n = &nb[v as usize];
+                    if !n.is_empty() {
+                        m.verts[v as usize] = n.iter().map(|&j| old[j as usize]).sum::<DVec3>() / n.len() as f64;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The part as a skin `t` mm thick: everything deeper than that is taken out. Parts

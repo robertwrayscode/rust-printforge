@@ -438,6 +438,7 @@ pub struct App {
     show_help: bool,
     upd: UpdateState,
     guide: GuideState,
+    fixw: FixWalk,
     screenshot: Option<(PathBuf, u32)>,
 }
 
@@ -583,6 +584,7 @@ impl App {
             show_help: false,
             upd: UpdateState::default(),
             guide: GuideState::default(),
+            fixw: FixWalk::default(),
             screenshot: screenshot.map(|p| (p, 0)),
         }
     }
@@ -2539,6 +2541,379 @@ impl App {
         }
     }
 
+    /// The problems the walkthrough goes through: must-fix ones first, then the warnings.
+    fn walk_list(&self) -> Vec<usize> {
+        let Some(r) = &self.report else { return vec![] };
+        let mut v: Vec<usize> = (0..r.issues.len()).filter(|&i| r.issues[i].severity != Severity::Info).collect();
+        v.sort_by_key(|&i| if r.issues[i].severity == Severity::Error { 0 } else { 1 });
+        v
+    }
+
+    /// Point the camera at problem `i`: zoom to the highlighted spots, look at them from the
+    /// side they face, number them, and turn on see-through if they're hidden inside.
+    fn focus_issue(&mut self, i: usize) {
+        let Some(issue) = self.report.as_ref().and_then(|r| r.issues.get(i)).cloned() else { return };
+        self.selected_issue = Some(i);
+        if let Some(id) = issue.object {
+            self.selection = vec![id];
+            self.selection.extend(issue.also.iter().copied());
+        }
+        self.fixw.markers.clear();
+        self.fixw.marker_issue = Some(i);
+        if self.fixw.auto_xray {
+            self.xray = false;
+            self.fixw.auto_xray = false;
+        }
+        self.geometry_dirty = true;
+        let entry = issue.object.and_then(|id| self.entries.iter().position(|e| e.id == id));
+        let Some(ei) = entry else {
+            if issue.object.is_some() {
+                self.fit_view(true);
+                self.shift_for_walk();
+            }
+            return;
+        };
+        let tris: Vec<usize> = issue.tris.iter().map(|&t| t as usize).filter(|&t| t < self.entries[ei].mesh.tris.len()).collect();
+        // the whole part (or most of it): no spots to point at, just show all of it in pink
+        if tris.len() * 2 > self.entries[ei].mesh.tris.len() {
+            self.fixw.whole = true;
+            let b = self.entries[ei].mesh.bounds();
+            self.camera.target = b.center();
+            self.camera.dist = (b.size().length() * 1.8).max(40.0);
+            self.shift_for_walk();
+            return;
+        }
+        self.fixw.whole = false;
+        if tris.is_empty() {
+            // about the whole part: show all of it
+            let b = self.entries[ei].mesh.bounds();
+            self.camera.target = b.center();
+            self.camera.dist = (b.size().length() * 1.8).max(40.0);
+            self.shift_for_walk();
+            return;
+        }
+        let m = &self.entries[ei].mesh;
+        // where the spots are: group nearby triangles, biggest groups first
+        let mut tb = Aabb::empty();
+        let mut normal = DVec3::ZERO;
+        for &t in &tris {
+            for p in m.tri_points(t) {
+                tb.grow(p);
+            }
+            let (n, a) = m.tri_normal_area(t);
+            normal += n * a.max(1e-6);
+        }
+        let radius = (tb.size().length() * 0.12).max(6.0);
+        let mut clusters: Vec<(DVec3, usize)> = vec![];
+        for &t in &tris {
+            let c = m.tri_centroid(t);
+            match clusters.iter_mut().find(|(p, _)| p.distance(c) < radius) {
+                Some((p, n)) => {
+                    *p = (*p * *n as f64 + c) / (*n + 1) as f64;
+                    *n += 1;
+                }
+                None => clusters.push((c, 1)),
+            }
+        }
+        clusters.sort_by(|a, b| b.1.cmp(&a.1));
+        clusters.truncate(9);
+        // frame them
+        let size = tb.size().length().max(25.0);
+        self.camera.target = tb.center();
+        self.camera.dist = (size * 1.9).max(45.0);
+        let total_area: f64 = tris.iter().map(|&t| m.tri_normal_area(t).1).sum();
+        if normal.length() > total_area * 0.3 {
+            let n = normal.normalize();
+            self.camera.yaw = n.y.atan2(n.x).to_degrees();
+            self.camera.pitch = n.z.asin().to_degrees().clamp(-15.0, 70.0);
+        }
+        // hidden inside the part? then look through it
+        if self.entries[ei].bvh.is_none() {
+            self.entries[ei].bvh = Some(Arc::new(Bvh::build(&self.entries[ei].mesh)));
+        }
+        let eye = self.camera.eye();
+        let e = &self.entries[ei];
+        let bvh = e.bvh.as_ref().unwrap();
+        let mut hidden = 0;
+        for &(c, _) in &clusters {
+            let d = c - eye;
+            let len = d.length();
+            if let Some((hit, _)) = bvh.raycast(&e.mesh, eye, d / len, None) {
+                if hit < len - 1.0 {
+                    hidden += 1;
+                }
+            }
+        }
+        if hidden * 2 > clusters.len() && !self.xray {
+            self.xray = true;
+            self.fixw.auto_xray = true;
+        }
+        self.fixw.markers = clusters.into_iter().map(|c| c.0).collect();
+        self.shift_for_walk();
+    }
+
+    /// With the walkthrough window open on the left of the view, slide the problem over to
+    /// the right so the window doesn't cover it.
+    fn shift_for_walk(&mut self) {
+        if !self.fixw.on {
+            return;
+        }
+        let y = self.camera.yaw.to_radians();
+        let right = DVec3::new(-y.sin(), y.cos(), 0.0);
+        self.camera.target -= right * self.camera.dist * 0.2;
+    }
+
+    fn leave_fix(&mut self) {
+        self.fixw.on = false;
+        self.fixw.markers.clear();
+        self.fixw.marker_issue = None;
+        if self.fixw.auto_xray {
+            self.xray = false;
+            self.fixw.auto_xray = false;
+            self.geometry_dirty = true;
+        }
+    }
+
+    fn start_walkthrough(&mut self) {
+        self.fixw.on = true;
+        self.fixw.pos = 0;
+        if let Some(&i) = self.walk_list().first() {
+            self.focus_issue(i);
+        }
+    }
+
+    /// Do one of the fixes the Fix it card offers, on the part problem `i` is about.
+    fn do_fix(&mut self, i: usize, act: crate::fixguide::Act) {
+        use crate::fixguide::Act;
+        let Some(issue) = self.report.as_ref().and_then(|r| r.issues.get(i)).cloned() else { return };
+        if let Some(id) = issue.object {
+            self.selection = vec![id];
+        }
+        let changes = matches!(act, Act::Repair | Act::CleanOverlaps | Act::DropToBed | Act::CentreOnBed | Act::ArrangeAll | Act::AutoOrient | Act::Group | Act::Delete);
+        match act {
+            Act::Repair => self.repair_selection(),
+            Act::CleanOverlaps => self.clean_overlaps(),
+            Act::DropToBed => self.drop_to_bed(),
+            Act::CentreOnBed => self.center_on_bed(),
+            Act::ArrangeAll => self.arrange(),
+            Act::AutoOrient => self.auto_orient(),
+            Act::LayFlat => self.set_tool(Tool::LayFlat),
+            Act::ShowOverhangs => {
+                self.show_overhangs = true;
+                self.geometry_dirty = true;
+            }
+            Act::SeeThrough => {
+                self.xray = !self.xray;
+                self.fixw.auto_xray = false;
+                self.geometry_dirty = true;
+            }
+            Act::BigPrint => {
+                self.big.open_next = true;
+                self.status = "Big print is open in the Inspector on the right.".into();
+            }
+            Act::Group => {
+                self.selection.extend(issue.also.iter().copied());
+                self.group();
+            }
+            Act::Delete => self.delete_selection(),
+            Act::SaveTime => {
+                if self.preview.is_none() {
+                    self.start_preview();
+                }
+                self.geometry_dirty = true;
+            }
+            Act::PaintTool => self.set_tool(Tool::Paint),
+            Act::PushPull => self.set_tool(Tool::PushPull),
+        }
+        if changes {
+            // see whether that fixed it, and carry on from there
+            self.fixw.recheck = true;
+            self.fixw.markers.clear();
+            self.start_check();
+        }
+    }
+
+    /// Merge a part with itself so no surface passes through another.
+    fn clean_overlaps(&mut self) {
+        let mut done = 0;
+        for id in self.selection.clone() {
+            let Some(o) = self.doc.find(id).cloned() else { continue };
+            let m = self.cache.colored_mesh(&o);
+            // split it into its separate shells and join them, so overlapping shells merge
+            let (comp, n) = m.components();
+            let mut shells: Vec<crate::mesh::Mesh> = (0..n).map(|_| crate::mesh::Mesh::new()).collect();
+            let mut map: Vec<HashMap<u32, u32>> = vec![HashMap::new(); n];
+            for (t, tri) in m.tris.iter().enumerate() {
+                let c = comp[t] as usize;
+                let mut ids = [0u32; 3];
+                for k in 0..3 {
+                    let v = tri[k];
+                    ids[k] = *map[c].entry(v).or_insert_with(|| shells[c].add_vert(m.verts[v as usize]));
+                }
+                shells[c].add_tri(ids[0], ids[1], ids[2]);
+                *shells[c].colors.last_mut().unwrap() = m.colors[t];
+            }
+            let r = crate::csg::combine(&shells, &[]);
+            if !r.warnings.is_empty() || r.mesh.tris.is_empty() {
+                continue;
+            }
+            let (nm, size, _off) = normalize_mesh(r.mesh);
+            if let Some(o) = self.doc.find_mut(id) {
+                o.kind = Kind::Mesh(Arc::new(nm));
+                o.size = size;
+                o.paint = None;
+                done += 1;
+            }
+        }
+        if done > 0 {
+            self.status = "Cleaned up the overlaps. Ctrl+Z undoes it.".into();
+            self.touch();
+        } else {
+            self.status = "Couldn't clean that up automatically — try Repair it.".into();
+        }
+    }
+
+    /// The Fix it card: what's wrong, how to fix it, and the fixes RoboForge can do.
+    fn fix_card(&mut self, ui: &mut egui::Ui, i: usize, in_walk: bool) {
+        let Some(issue) = self.report.as_ref().and_then(|r| r.issues.get(i)).cloned() else { return };
+        let h = crate::fixguide::help(&issue.title);
+        if !h.why.is_empty() {
+            ui.label(RichText::new(h.why));
+        }
+        if !in_walk || h.why.is_empty() {
+            ui.label(RichText::new(&issue.detail).small().weak());
+        }
+        let n = self.fixw.markers.len();
+        if self.fixw.marker_issue == Some(i) && n > 0 {
+            let where_ = if n == 1 { "Marked ① in the view, in pink.".to_string() } else { format!("{n} spots, numbered 1–{n} in the view, in pink.") };
+            let mut t = where_;
+            if self.fixw.auto_xray {
+                t.push_str(" They're inside the part, so see-through is on.");
+            }
+            ui.label(RichText::new(t).small().color(crate::theme::accent()));
+        } else if self.fixw.marker_issue == Some(i) && self.fixw.whole {
+            ui.label(RichText::new("The whole part is affected — it's shown in pink.").small().color(crate::theme::accent()));
+        } else if issue.object.is_some() && issue.tris.is_empty() {
+            ui.label(RichText::new("It's about the whole part, which is selected.").small().weak());
+        }
+        if !h.steps.is_empty() {
+            ui.add_space(4.0);
+            ui.label(RichText::new("How to fix it").strong());
+            for (k, st) in h.steps.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{}.", k + 1)).strong().color(crate::theme::accent()));
+                    ui.label(*st);
+                });
+            }
+        }
+        let mut act = None;
+        if !h.acts.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (k, a) in h.acts.iter().enumerate() {
+                    let text = if k == 0 { RichText::new(a.label()).strong() } else { RichText::new(a.label()) };
+                    if ui.button(text).on_hover_text(a.tip()).clicked() {
+                        act = Some(*a);
+                    }
+                }
+            });
+        }
+        if !in_walk && !issue.tris.is_empty() && ui.small_button("Show me again").on_hover_text("Turn the view back to the problem").clicked() {
+            self.focus_issue(i);
+        }
+        if let Some(a) = act {
+            self.do_fix(i, a);
+        }
+    }
+
+    /// The walkthrough: one problem at a time, with what to do and Back / Next.
+    fn fix_window(&mut self, ctx: &egui::Context) {
+        if !self.fixw.on {
+            return;
+        }
+        let mut open = true;
+        let list = self.walk_list();
+        let mut go: Option<usize> = None;
+        let mut finish = false;
+        let mut recheck = false;
+        egui::Window::new("Fix problems").open(&mut open).collapsible(true).resizable(false).default_width(380.0).default_pos([328.0, 150.0]).show(ctx, |ui| {
+            ui.set_width(380.0);
+            if self.check_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking again…");
+                });
+                return;
+            }
+            if self.report.is_none() {
+                ui.label("The design has changed since the last check.");
+                if ui.button(RichText::new("Check again").strong()).clicked() {
+                    recheck = true;
+                }
+                return;
+            }
+            if list.is_empty() {
+                ui.label(RichText::new("✔  Nothing left to fix").size(17.0).strong().color(crate::theme::export_green()));
+                ui.label("It's ready to print.");
+                if ui.button("Close").clicked() {
+                    finish = true;
+                }
+                return;
+            }
+            let pos = self.fixw.pos.min(list.len() - 1);
+            let i = list[pos];
+            let Some(issue) = self.report.as_ref().and_then(|r| r.issues.get(i)).cloned() else { return };
+            let (icon, col, kind) = match issue.severity {
+                Severity::Error => ("✖", crate::theme::error(), "Must fix"),
+                Severity::Warning => ("⚠", crate::theme::warn(), "Worth a look"),
+                Severity::Info => ("ℹ", crate::theme::info(), "For information"),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Problem {} of {}", pos + 1, list.len())).small().weak());
+                ui.label(RichText::new(kind).small().color(col));
+            });
+            ui.add(egui::ProgressBar::new((pos + 1) as f32 / list.len() as f32).desired_height(4.0));
+            let who = issue.object.and_then(|id| self.doc.find(id)).map(|o| o.name.clone());
+            ui.label(RichText::new(format!("{icon} {}", issue.title)).size(16.0).strong().color(col));
+            if let Some(w) = who {
+                ui.label(RichText::new(format!("on {w}")).small().weak());
+            }
+            ui.add_space(4.0);
+            self.fix_card(ui, i, true);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(pos > 0, egui::Button::new("◀ Back")).clicked() {
+                    go = Some(pos - 1);
+                }
+                if ui.button("Show me again").clicked() {
+                    go = Some(pos);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pos + 1 < list.len() {
+                        if ui.button(RichText::new("Next ▶").strong()).on_hover_text("Leave this one and go to the next problem").clicked() {
+                            go = Some(pos + 1);
+                        }
+                    } else if ui.button(RichText::new("Check again").strong()).clicked() {
+                        recheck = true;
+                    }
+                });
+            });
+        });
+        if let Some(p) = go {
+            self.fixw.pos = p;
+            if let Some(&i) = list.get(p) {
+                self.focus_issue(i);
+            }
+        }
+        if recheck {
+            self.fixw.recheck = true;
+            self.start_check();
+        }
+        if !open || finish {
+            self.leave_fix();
+        }
+    }
+
     fn start_check(&mut self) {
         let input = self.build_check_input();
         let (tx, rx) = mpsc::channel();
@@ -2559,6 +2934,22 @@ impl App {
             self.report = Some(r);
             self.selected_issue = None;
             self.geometry_dirty = true;
+            if std::mem::take(&mut self.fixw.recheck) {
+                let list = self.walk_list();
+                if list.is_empty() {
+                    self.status = "Checked again: nothing left to fix.".into();
+                    self.fixw.markers.clear();
+                    if self.fixw.auto_xray {
+                        self.xray = false;
+                        self.fixw.auto_xray = false;
+                    }
+                } else {
+                    self.fixw.pos = self.fixw.pos.min(list.len() - 1);
+                    if self.fixw.on {
+                        self.focus_issue(list[self.fixw.pos]);
+                    }
+                }
+            }
             if let Some((k, p)) = self.pending_export.take() {
                 if errors > 0 {
                     self.export_confirm = Some((k, p));
@@ -6715,11 +7106,22 @@ impl App {
                 crate::theme::ok_banner().1,
             )
         };
+        let mut walk = false;
         egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).size(17.0).strong().color(fg));
             ui.label(RichText::new(sub).color(fg));
+            if errors + warns > 0 {
+                ui.add_space(4.0);
+                let label = if errors > 0 { "Walk me through fixing these" } else { "Walk me through these" };
+                if ui.button(RichText::new(label).strong()).on_hover_text("Shows each problem in the view, one at a time, with how to fix it").clicked() {
+                    walk = true;
+                }
+            }
         });
+        if walk {
+            self.start_walkthrough();
+        }
         ui.label(RichText::new("✖ red = must fix   ⚠ orange = worth knowing   ℹ blue = info only").small().weak());
         ui.add_space(4.0);
         for s in r.summary.iter().filter(|s| !s.starts_with("No problems found")) {
@@ -6736,20 +7138,25 @@ impl App {
             let sel = self.selected_issue == Some(i);
             let who = is.object.and_then(|id| self.doc.find(id)).map(|o| format!(" · {}", o.name)).unwrap_or_default();
             let resp = ui.selectable_label(sel, RichText::new(format!("{icon} {}{who}", is.title)).color(col).strong());
-            if sel {
-                ui.label(RichText::new(&is.detail).small());
-                if !is.tris.is_empty() {
-                    ui.label(RichText::new("Highlighted in pink in the view.").small().weak());
-                }
-            }
             if resp.clicked() {
                 clicked = Some(i);
             }
+            if sel && !self.fixw.on {
+                egui::Frame::new().fill(crate::theme::accent_soft()).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.fix_card(ui, i, false);
+                });
+            }
         }
         if let Some(i) = clicked {
-            self.selected_issue = if self.selected_issue == Some(i) { None } else { Some(i) };
-            if let Some(id) = r.issues[i].object {
-                self.selection = vec![id];
+            if self.selected_issue == Some(i) {
+                self.selected_issue = None;
+                self.leave_fix();
+            } else {
+                self.focus_issue(i);
+                if let Some(p) = self.walk_list().iter().position(|&x| x == i) {
+                    self.fixw.pos = p;
+                }
             }
             self.geometry_dirty = true;
         }
@@ -7248,6 +7655,23 @@ impl App {
                     lbl(DVec3::new(b.min.x, b.min.y, b.min.z), format!("↕ {:.2} above bed", b.min.z));
                 }
             }
+        }
+        // numbered rings on the problem being shown
+        if self.fixw.marker_issue.is_some() && self.fixw.marker_issue == self.selected_issue && !self.fixw.markers.is_empty() {
+            let t = ui.ctx().input(|i| i.time);
+            let pulse = (t * 3.0).sin() as f32;
+            let pink = Color32::from_rgb(255, 40, 150);
+            for (k, m) in self.fixw.markers.iter().enumerate() {
+                if let Some(q) = self.camera.project(rect, *m) {
+                    let r = 20.0 + pulse * 4.0;
+                    painter.circle_stroke(q, r, Stroke::new(3.0, pink));
+                    painter.circle_stroke(q, r + 2.5, Stroke::new(1.5, Color32::WHITE));
+                    let tag = q + Vec2::new(r * 0.75, -r * 0.75);
+                    painter.circle_filled(tag, 10.0, pink);
+                    painter.text(tag, egui::Align2::CENTER_CENTER, format!("{}", k + 1), egui::FontId::proportional(12.0), Color32::WHITE);
+                }
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
         if matches!(self.tool, Tool::Paint) {
             if let (Some(h), Some(p)) = (&self.hover, pointer) {
@@ -8558,6 +8982,7 @@ impl eframe::App for App {
         self.update_window(&ctx);
         self.guide_window(&ctx);
         self.guide_tip(&ctx);
+        self.fix_window(&ctx);
         self.picture_windows(&ctx);
         // drop-target hint
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -8685,6 +9110,24 @@ struct MyPartDrag(usize);
 
 fn ctx_open_url(ctx: &egui::Context, url: &str) {
     ctx.open_url(egui::OpenUrl::new_tab(url));
+}
+
+/// The print-check walkthrough and the markers on the problem being shown.
+#[derive(Default)]
+struct FixWalk {
+    /// the walkthrough window is open
+    on: bool,
+    /// which problem of the walk list
+    pos: usize,
+    /// numbered spots for the problem being shown
+    markers: Vec<DVec3>,
+    marker_issue: Option<usize>,
+    /// see-through was turned on to show a problem inside the part
+    auto_xray: bool,
+    /// a fix was just made: check again and carry on
+    recheck: bool,
+    /// the problem covers the whole part
+    whole: bool,
 }
 
 struct GuideClip {

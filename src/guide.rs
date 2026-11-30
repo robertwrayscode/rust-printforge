@@ -404,16 +404,18 @@ pub const SECTIONS: &[Section] = &[
         name: "Printing",
         features: &[
             Feature {
-                title: "Print check",
-                what: "Looks for anything that won't print well — holes in the mesh, thin walls, overhangs, floating parts, too many colours — and runs before every export.",
+                title: "Print check and fixing problems",
+                what: "Looks for anything that won't print well — holes in the mesh, thin walls, overhangs, floating parts, too many colours — then walks you through fixing each one.",
                 steps: &[
-                    "Click Check in the ribbon.",
-                    "Click an issue to see the faces it's about, highlighted in pink.",
+                    "Click Check in the ribbon (it also runs before every export).",
+                    "Click Walk me through fixing these: the view turns to each problem and numbers the spots in pink.",
+                    "Read what's wrong and how to fix it, then click a fix button — RoboForge checks again and moves on.",
+                    "Or click any problem in the list for the same help.",
                 ],
-                tip: "",
+                tip: "Red ones must be fixed; orange ones are worth a look; blue are just for information.",
                 go: Go::Check,
-                clip: None,
-                keywords: "check problems errors watertight overhang thin",
+                clip: Some("fix-problems"),
+                keywords: "check problems errors fix repair walkthrough watertight overhang thin wall",
             },
             Feature {
                 title: "Overhangs and supports",

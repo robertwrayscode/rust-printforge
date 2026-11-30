@@ -140,9 +140,13 @@ pub fn smooth(m: &Mesh, cap: usize) -> Mesh {
         // smoothing after each split works like Loop subdivision: the old flat faces and
         // corners blend away instead of just being cut finer
         m = subdivide(&m);
+        let before = m.verts.clone();
         crate::shell::taubin(&mut m, 3);
+        crate::shell::unfold(&mut m, Some(&before));
     }
+    let before = m.verts.clone();
     crate::shell::taubin(&mut m, 4);
+    crate::shell::unfold(&mut m, Some(&before));
     m
 }
 
@@ -1157,6 +1161,32 @@ mod tests {
         for (i, s) in sizes.iter().enumerate() {
             let (_, x, y) = p[i];
             assert!(x + s.x <= 152.5 + 1e-6 && y + s.y <= 160.0 + 1e-6);
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod lip_regressions {
+    use super::*;
+
+    /// An outline with long straight runs (as marching squares gives on a staircase) used to
+    /// be triangulated wrongly, so the lip passed through itself and broke the pieces.
+    #[test]
+    fn lips_on_a_jagged_outline_are_clean() {
+        // a wavy-sided slab, cut across the middle
+        let mut m = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(140.0, 90.0, 120.0));
+        for v in &mut m.verts {
+            v.x += (v.y * 0.21).sin() * 4.0;
+        }
+        let plan = Plan { cuts: [vec![], vec![], vec![60.0]] };
+        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: None, rims: false };
+        let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
+        assert_eq!(r.joints, 1);
+        for p in &r.pieces {
+            assert!(crate::tools::is_closed(&p.mesh), "piece {} not closed", p.number);
+            let bvh = Bvh::build(&p.mesh);
+            assert!(crate::check::self_intersections(&p.mesh, &bvh).is_empty(), "piece {} passes through itself", p.number);
         }
     }
 }

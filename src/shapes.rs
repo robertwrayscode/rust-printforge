@@ -2,6 +2,7 @@
 //! Every generator returns a closed, welded mesh sitting on z=0, centred on X/Y,
 //! filling exactly the requested size (W x D x H in mm).
 
+use std::collections::HashMap;
 use crate::mesh::Mesh;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
@@ -717,6 +718,9 @@ pub fn extrude(groups: &[Vec<Vec<DVec2>>], z0: f64, z1: f64) -> Mesh {
             if c.len() > 1 && c[0].distance(*c.last().unwrap()) < 1e-12 {
                 c.pop();
             }
+            // points in a straight line between their neighbours add nothing, and they make
+            // zero-area triangles and T-junctions that upset the boolean operations
+            drop_collinear(&mut c);
             if c.len() < 3 {
                 continue;
             }
@@ -744,7 +748,8 @@ pub fn extrude(groups: &[Vec<Vec<DVec2>>], z0: f64, z1: f64) -> Mesh {
         }
         let bot: Vec<u32> = all.iter().map(|p| m.add_vert(DVec3::new(p.x, p.y, z0))).collect();
         let top: Vec<u32> = all.iter().map(|p| m.add_vert(DVec3::new(p.x, p.y, z1))).collect();
-        if let Ok(idx) = earcutr::earcut(&flat, &holes, 2) {
+        let idx = earcutr::earcut(&flat, &holes, 2).ok().filter(|idx| triangulation_ok(idx, &all, &contours)).or_else(|| cdt_triangulate(&all, &contours));
+        if let Some(idx) = idx {
             // earcut winds every triangle the same way; decide from the total so sliver
             // triangles can't flip
             let total: f64 = idx.chunks(3).map(|t| (all[t[1]] - all[t[0]]).perp_dot(all[t[2]] - all[t[0]])).sum();
@@ -772,6 +777,127 @@ pub fn extrude(groups: &[Vec<Vec<DVec2>>], z0: f64, z1: f64) -> Mesh {
         }
     }
     m
+}
+
+/// Is `idx` a proper triangulation of the outline and its holes? Ear clipping can go wrong
+/// on long thin outlines with many points in a row, leaving triangles outside the outline
+/// that overlap others.
+fn triangulation_ok(idx: &[usize], all: &[DVec2], contours: &[Vec<DVec2>]) -> bool {
+    if idx.is_empty() {
+        return false;
+    }
+    let net: f64 = contours.iter().map(|c| signed_area(c)).sum::<f64>().abs();
+    let mut sum = 0.0;
+    for t in idx.chunks(3) {
+        let (a, b, c) = (all[t[0]], all[t[1]], all[t[2]]);
+        let ar = (b - a).perp_dot(c - a).abs() * 0.5;
+        sum += ar;
+        // three corners in a row: a point of the outline sits on this triangle's edge, which
+        // leaves a T-junction in the solid (it upsets the boolean operations)
+        if ar < 1e-9 || !inside_contours((a + b + c) / 3.0, contours) {
+            return false;
+        }
+    }
+    (sum - net).abs() <= net * 1e-6 + 1e-9
+}
+
+fn drop_collinear(c: &mut Vec<DVec2>) {
+    loop {
+        let n = c.len();
+        if n < 4 {
+            return;
+        }
+        let mut keep = vec![true; n];
+        let mut changed = false;
+        for i in 0..n {
+            let (p, q, r) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
+            let span = (r - p).length();
+            // q sits on the line p-r (within a hair), between them
+            if span > 1e-12 && ((q - p).perp_dot(r - p) / span).abs() < 1e-7 && (q - p).dot(r - q) >= 0.0 && keep[(i + n - 1) % n] {
+                keep[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let mut k = 0;
+        c.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+    }
+}
+
+fn inside_contours(p: DVec2, contours: &[Vec<DVec2>]) -> bool {
+    contours.iter().filter(|c| point_in_poly(p, c)).count() % 2 == 1
+}
+
+/// Triangulate the outline and its holes with a constrained Delaunay triangulation: slower
+/// than ear clipping but it doesn't go wrong on awkward outlines.
+fn cdt_triangulate(all: &[DVec2], contours: &[Vec<DVec2>]) -> Option<Vec<usize>> {
+    use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+    let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> = ConstrainedDelaunayTriangulation::new();
+    let mut handles = Vec::with_capacity(all.len());
+    let mut back: HashMap<usize, usize> = HashMap::new();
+    for (i, p) in all.iter().enumerate() {
+        let h = cdt.insert(Point2::new(p.x, p.y)).ok()?;
+        back.entry(h.index()).or_insert(i);
+        handles.push(h);
+    }
+    let mut start = 0;
+    for c in contours {
+        for k in 0..c.len() {
+            let (a, b) = (handles[start + k], handles[start + (k + 1) % c.len()]);
+            if a != b && cdt.can_add_constraint(a, b) {
+                cdt.add_constraint(a, b);
+            }
+        }
+        start += c.len();
+    }
+    // which faces are inside: walk out from the hull, flipping inside/outside each time a
+    // constraint (an outline edge) is crossed. Exact, unlike testing each triangle's centre.
+    let nf = cdt.num_inner_faces() + 1;
+    let mut inside: Vec<Option<bool>> = vec![None; nf + 1];
+    let mut queue = std::collections::VecDeque::new();
+    for f in cdt.inner_faces() {
+        for e in f.adjacent_edges() {
+            if e.rev().face().is_outer() {
+                let v = e.is_constraint_edge();
+                if inside[f.fix().index()].is_none() {
+                    inside[f.fix().index()] = Some(v);
+                    queue.push_back(f.fix());
+                }
+            }
+        }
+    }
+    while let Some(fh) = queue.pop_front() {
+        let f = cdt.face(fh);
+        let here = inside[fh.index()].unwrap_or(false);
+        for e in f.adjacent_edges() {
+            if let Some(nb) = e.rev().face().as_inner() {
+                if inside[nb.fix().index()].is_none() {
+                    inside[nb.fix().index()] = Some(if e.is_constraint_edge() { !here } else { here });
+                    queue.push_back(nb.fix());
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for f in cdt.inner_faces() {
+        let v = f.vertices();
+        if inside.get(f.fix().index()).copied().flatten() != Some(true) {
+            continue;
+        }
+        for h in v {
+            out.push(*back.get(&h.fix().index())?);
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Profile drawn in the XZ plane (x across, y = height in [0,1]) extruded along Y.

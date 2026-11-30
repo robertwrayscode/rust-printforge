@@ -2,6 +2,23 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.28.0 — 2026-11-30
+- **Walk me through fixing these.** When the print check finds problems, one button opens a
+  walkthrough that takes them one at a time, must-fix ones first: the view turns to the
+  problem, the spots are ringed and numbered in pink (with see-through switched on when
+  they're inside the part), and a card says in plain words what's wrong and how to fix it.
+  Fix buttons do the job — Repair it, Clean up the overlaps, Drop it onto the plate, Move it
+  to the centre, Turn it to its best side, Group them, Open Big print and more — then the
+  check runs again and moves on to what's left. Clicking any problem in the list shows the
+  same help.
+- **Fixed: false "Walls too thin to print (~0.00 mm)"** on hollow Big print pieces and
+  smoothed models. Smoothing could fold the inside of the skin into paper-thin fins; folds
+  are now taken out after smoothing. The check also no longer counts inside corners (where a
+  ledge meets a wall) as thin walls — a wall has to be thin from both sides.
+- **Fixed: lip joints passing through themselves.** The lip and groove outlines were
+  sometimes triangulated wrongly; a check now catches that and uses a sturdier method.
+- New Feature guide video for the print check walkthrough.
+
 ## 1.27.0 — 2026-11-30
 - Five more Feature guide videos: **Sculpt**, **Raise / Sink an area**, **3D text** (raised
   and cut in), **Picture to 3D** (lithophane, lamp shade, relief and colour plate) and

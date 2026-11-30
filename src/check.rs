@@ -22,6 +22,8 @@ pub struct Issue {
     pub object: Option<u64>,
     /// Triangles (in that object's exported world mesh) to highlight.
     pub tris: Vec<u32>,
+    /// other objects it's about (the part it overlaps)
+    pub also: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,7 +88,7 @@ pub fn stack_groups(bounds: &[Aabb]) -> Vec<usize> {
 }
 
 fn push(r: &mut Report, sev: Severity, obj: Option<u64>, title: &str, detail: String, tris: Vec<u32>) {
-    r.issues.push(Issue { severity: sev, title: title.into(), detail, object: obj, tris });
+    r.issues.push(Issue { severity: sev, title: title.into(), detail, object: obj, tris, also: vec![] });
 }
 
 pub fn run(input: &CheckInput) -> Report {
@@ -177,6 +179,9 @@ pub fn run(input: &CheckInput) -> Report {
             if meshes_intersect(ma, mb) || point_inside(mb, ma.verts.first().copied().unwrap_or_default()) || point_inside(ma, mb.verts.first().copied().unwrap_or_default()) {
                 push(&mut r, Severity::Warning, Some(*ia), "Separate objects overlap",
                     format!("'{na}' and '{nb}' overlap but aren't grouped. The slicer will print overlapping regions unpredictably (and pick one colour). Select both and Group them."), vec![]);
+                if let Some(last) = r.issues.last_mut() {
+                    last.also.push(input.objects[j].0);
+                }
             }
         }
     }
@@ -518,17 +523,22 @@ fn tri_box(m: &Mesh, t: usize) -> Aabb {
     bb
 }
 
-fn self_intersections(m: &Mesh, bvh: &Bvh) -> Vec<u32> {
+pub(crate) fn self_intersections(m: &Mesh, bvh: &Bvh) -> Vec<u32> {
+    // zero-area triangles (three corners in a row) just touch their neighbours; leave them out
+    let flat: Vec<bool> = (0..m.tris.len()).map(|t| m.tri_normal_area(t).1 < 1e-7).collect();
     let mut hits: Vec<u32> = (0..m.tris.len())
         .into_par_iter()
         .filter(|&t| {
+            if flat[t] {
+                return false;
+            }
             let mut cand = Vec::new();
             bvh.query_box(&tri_box(m, t), &mut cand);
             let ta = m.tris[t];
             let pa = m.tri_points(t);
             cand.iter().any(|&c| {
                 let c = c as usize;
-                if c == t {
+                if c == t || flat[c] {
                     return false;
                 }
                 let tb = m.tris[c];
@@ -585,6 +595,16 @@ fn thickness(m: &Mesh, bvh: &Bvh, nozzle: f64) -> (Vec<u32>, Vec<u32>, f64, f64,
             let (hn, _) = m.tri_normal_area(hit as usize);
             if hn.dot(nn) > -0.3 {
                 return None; // grazing / not an opposite wall
+            }
+            if d < nozzle * 2.0 {
+                // a real thin wall is thin seen from both sides. Across an inside corner (a
+                // ledge meeting a wall) the ray from one face crosses the corner of solid
+                // material and comes out short, but from the other face it goes deep.
+                let ho = m.tri_centroid(hit as usize) - hn * 1e-5;
+                match bvh.raycast(m, ho, -hn, Some(hit)) {
+                    Some((d2, _)) if d2 < (d * 3.0).max(nozzle * 2.0) => {}
+                    _ => return None,
+                }
             }
             Some((t as u32, d, a))
         })
@@ -658,6 +678,18 @@ mod tests {
         for want in ["Walls too thin to print", "Floating above the build plate", "Holes in the surface (not watertight)", "Outside the print area", "Unsupported starting points"] {
             assert!(titles.contains(&want), "missing {want}: {titles:?}");
         }
+    }
+
+    #[test]
+    fn inside_corners_are_not_thin_walls() {
+        // an L-shaped bracket: thick everywhere, but rays from the ledge across the inside
+        // corner come out short. It mustn't be reported as a thin wall.
+        let a = Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(40.0, 20.0, 6.0));
+        let mut b = Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(6.0, 20.0, 40.0));
+        b.translate(DVec3::new(-17.0, 0.0, 17.0));
+        let m = crate::csg::combine(&[a, b], &[]).mesh;
+        let r = run(&input(vec![m]));
+        assert!(!r.issues.iter().any(|i| i.title.contains("thin") || i.title.contains("Thin")), "{:?}", r.issues.iter().map(|i| &i.title).collect::<Vec<_>>());
     }
 
     #[test]
