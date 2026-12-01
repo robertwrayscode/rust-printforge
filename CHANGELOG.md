@@ -2,6 +2,11 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.30.1 — 2026-12-01
+- **Menus show their keyboard shortcuts**: Undo Ctrl+Z, Redo Ctrl+Y, Copy, Paste,
+  Duplicate, Delete, Select all, Save Ctrl+S, Fit all F (⌘ instead of Ctrl on a Mac).
+- **Group and Ungroup are in the Edit menu** (Ctrl+G, Ctrl+Shift+G).
+
 ## 1.30.0 — 2026-11-30
 - **Every Big print piece carries a map of where it goes.** Pressed into one of its cut
   faces: a grid of all the pieces with this one filled in, the front marked, which level it

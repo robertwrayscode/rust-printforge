@@ -5840,6 +5840,8 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("RoboForge").strong().size(15.0).color(crate::theme::accent()));
             ui.add_space(6.0);
+            let ctx = ui.ctx().clone();
+            let sc = |m: egui::Modifiers, k: Key| ctx.format_shortcut(&egui::KeyboardShortcut::new(m, k));
             ui.menu_button("File", |ui| {
                 if ui.button("New").clicked() {
                     self.guarded(PendingAction::New, &ui.ctx().clone());
@@ -5875,7 +5877,7 @@ impl App {
                         }
                     }
                 });
-                if ui.button("Save").clicked() {
+                if ui.add(egui::Button::new("Save").shortcut_text(sc(egui::Modifiers::COMMAND, Key::S))).clicked() {
                     self.save(false);
                     ui.close();
                 }
@@ -5945,34 +5947,43 @@ impl App {
                 }
             });
             ui.menu_button("Edit", |ui| {
-                if ui.button("Undo").clicked() {
+                if ui.add(egui::Button::new("Undo").shortcut_text(sc(egui::Modifiers::COMMAND, Key::Z))).clicked() {
                     self.do_undo();
                     ui.close();
                 }
-                if ui.button("Redo").clicked() {
+                if ui.add(egui::Button::new("Redo").shortcut_text(sc(egui::Modifiers::COMMAND, Key::Y))).clicked() {
                     self.do_redo();
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Copy").clicked() {
+                if ui.add(egui::Button::new("Copy").shortcut_text(sc(egui::Modifiers::COMMAND, Key::C))).clicked() {
                     self.copy();
                     ui.close();
                 }
-                if ui.button("Paste").clicked() {
+                if ui.add(egui::Button::new("Paste").shortcut_text(sc(egui::Modifiers::COMMAND, Key::V))).clicked() {
                     self.paste(DVec3::new(10.0, 10.0, 0.0));
                     ui.close();
                 }
-                if ui.button("Duplicate").clicked() {
+                if ui.add(egui::Button::new("Duplicate").shortcut_text(sc(egui::Modifiers::COMMAND, Key::D))).clicked() {
                     self.duplicate();
                     ui.close();
                 }
-                if ui.button("Delete").clicked() {
+                if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
                     self.delete_selection();
                     ui.close();
                 }
-                if ui.button("Select all").clicked() {
+                if ui.add(egui::Button::new("Select all").shortcut_text(sc(egui::Modifiers::COMMAND, Key::A))).clicked() {
                     self.selection = self.doc.objects.iter().map(|o| o.id).collect();
                     self.geometry_dirty = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.add(egui::Button::new("Group").shortcut_text(sc(egui::Modifiers::COMMAND, Key::G))).clicked() {
+                    self.group();
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Ungroup").shortcut_text(sc(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::G))).clicked() {
+                    self.ungroup();
                     ui.close();
                 }
                 ui.separator();
@@ -5997,7 +6008,7 @@ impl App {
                         ui.close();
                     }
                 }
-                if ui.button("Fit all (F)").clicked() {
+                if ui.add(egui::Button::new("Fit all").shortcut_text("F")).clicked() {
                     self.fit_view(false);
                     ui.close();
                 }
