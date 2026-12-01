@@ -2,6 +2,20 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.30.0 — 2026-11-30
+- **Every Big print piece carries a map of where it goes.** Pressed into one of its cut
+  faces: a grid of all the pieces with this one filled in, the front marked, which level it
+  is on and how many are above and below, the pieces it joins, and a faint outline of the
+  part. Small pieces get a compact version. Turn it off with "Press a map into each piece".
+- **Assembly map.** Select any piece and click Assembly map in the Inspector (or View →
+  Assembly map) to see every piece back together, numbered and coloured. Pull them apart
+  with the slider, click a piece to see what it joins and which plate it's on, and follow
+  the glue order. Esc or "Back to the plates" returns.
+- **Save the assembly map as a PDF**: the picture, a grid of every level and the glue
+  order, on one US Letter page to keep by your bench. The map is saved with the project.
+- **Number tabs print without supports.** The raised tabs inside hollow pieces now have
+  a 45° roof instead of a flat overhang.
+
 ## 1.29.0 — 2026-11-30
 - **Hollow Big print pieces print open side up.** A top piece used to stand on its open rim,
   leaving a whole roof with nothing under it; now it's turned onto its closed end.

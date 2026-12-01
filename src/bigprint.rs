@@ -370,6 +370,8 @@ pub struct CutOptions {
     /// with a skin: make it thicker in a band along every cut so pins / magnets sit inside
     /// the wall itself (and there's more to glue)
     pub rims: bool,
+    /// press a map into each piece showing where it goes
+    pub maps: bool,
 }
 
 /// How thick the skin is made along the cuts (mm) and how far either side of a cut that
@@ -382,11 +384,17 @@ pub fn rim_size(skin: f64, jr: f64, jdepth: f64) -> (f64, f64) {
 
 pub struct Piece {
     pub number: usize,
+    /// its place in the grid: left to right, front to back, bottom to top
+    pub cell: [usize; 3],
     pub mesh: Mesh,
 }
 
 pub struct CutResult {
     pub pieces: Vec<Piece>,
+    /// where every piece sits, by number
+    pub layout: crate::piecemap::Layout,
+    /// how many pieces got the detailed map, the small one, or none (no room)
+    pub maps: [usize; 3],
     /// plastic in all the pieces, and in the part if it were printed solid (mm³)
     pub volume: f64,
     pub solid_volume: f64,
@@ -540,27 +548,8 @@ fn pick_pins(islands: &[Vec<(DVec3, f64)>]) -> Vec<DVec3> {
 
 /// Text cut `depth` into a face: `side` = +1 when the piece is on the +axis side of the face.
 fn label_cutter(text: &str, at: DVec3, axis: usize, side: f64, h: f64, depth: f64) -> Mesh {
-    let outl = crate::extras::text_outlines(text, h, 0.0);
-    if outl.is_empty() {
-        return Mesh::new();
-    }
-    let mut m = crate::parts::solid(crate::shapes::extrude(&crate::shapes::nest_contours(outl), -0.5, depth));
-    // text drawn in XY with +Z pointing into the material; build a frame for this face so
-    // it reads the right way round when you look at the face from outside
-    let n = axis_vec(axis) * side; // into the material
-    let (ua, va) = other_axes(axis);
-    let mut u = axis_vec(ua);
-    let w = axis_vec(va);
-    // looking at the face from outside you look along +n; text x × y must point at the viewer (-n)
-    if u.cross(w).dot(-n) < 0.0 {
-        u = -u;
-    }
-    for p in &mut m.verts {
-        let q = *p;
-        *p = at + u * q.x + w * q.y + n * q.z;
-    }
-    crate::shapes::orient_outward(&mut m);
-    m
+    // drawn and cleaned up like the maps, so no letter leaves a hair-thin sliver
+    crate::piecemap::text_cutter(text, h, at, axis, side, depth)
 }
 
 /// The lip on one face (to add to the lower piece) and the groove for it (to cut from the
@@ -757,6 +746,7 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                     holes[f.lo].push(cyl.clone());
                     holes[f.hi].push(cyl);
                     joints += 1;
+                    keep_out.push((fi, *p, jr + 1.0));
                 }
                 if o.labels {
                     for (cellid, side, other) in [(f.lo, -1.0, f.hi), (f.hi, 1.0, f.lo)] {
@@ -817,6 +807,7 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                     }
                 }
                 for p in &pins {
+                    keep_out.push((fi, *p, if o.rims { jr + 1.0 } else { pad_r }));
                     if !o.rims {
                         let pad = cylinder_along(f.axis, *p, pad_r, pad_half);
                         pads[f.lo].push(pad.clone());
@@ -836,21 +827,13 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                     let cands = near(reach + 0.5, reach + t - 0.5);
                     let mut order: Vec<(DVec3, f64)> = cands.iter().flatten().copied().filter(|(p, _)| pins.iter().all(|q| q.distance(*p) >= pad_r + reach + 1.0)).collect();
                     order.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    let spot = order.iter().take(25).find(|(p, _)| fits(*p, reach, 3.5)).copied();
+                    let spot = order.iter().take(25).find(|(p, _)| fits(*p, reach, hh)).copied();
                     let spot = spot.as_ref();
                     match spot {
                         Some((p, _)) => {
                             keep_out.push((fi, *p, reach + 0.5));
-                            let (u, w) = other_axes(f.axis);
-                            let mut lo3 = *p;
-                            let mut hi3 = *p;
-                            lo3[f.axis] -= 3.5;
-                            hi3[f.axis] += 3.5;
-                            lo3[u] -= hw;
-                            hi3[u] += hw;
-                            lo3[w] -= hh;
-                            hi3[w] += hh;
-                            let tab = crate::parts::cube(lo3, hi3);
+                            // sloped underneath both ways, so it prints without supports
+                            let tab = crate::piecemap::roof_tab(*p, f.axis, hw, hh, &[-1.0, 1.0]);
                             pads[f.lo].push(tab.clone());
                             pads[f.hi].push(tab);
                             for (cellid, side, other) in [(f.lo, -1.0, f.hi), (f.hi, 1.0, f.lo)] {
@@ -865,6 +848,69 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                         None => unlabelled += 2,
                     }
                 }
+            }
+        }
+    }
+    // the map of where each piece goes, pressed into one of its cut faces (on a tab inside
+    // the skin when hollow); the detailed one where there's room, else the small one
+    let layout = crate::piecemap::Layout { dims, cells: (0..ncell).filter(|&c| has[c]).map(|c| (number[c], [c % dims[0], (c / dims[0]) % dims[1], c / (dims[0] * dims[1])])).collect() };
+    let mut map_count = [0usize; 3];
+    if o.maps && layout.total() > 1 {
+        let mut outlines: HashMap<usize, Vec<Vec<DVec2>>> = HashMap::new();
+        let lo2 = DVec2::new(b.min.x, b.min.y);
+        let hi2 = DVec2::new(b.max.x, b.max.y);
+        for c in (0..ncell).filter(|&c| has[c]) {
+            let k = c / (dims[0] * dims[1]);
+            let ol = outlines
+                .entry(k)
+                .or_insert_with(|| {
+                    let z = (edges[2][k].max(b.min.z) + edges[2][k + 1].min(b.max.z)) / 2.0;
+                    crate::piecemap::level_outline(m, &bvh, z, lo2, hi2)
+                })
+                .clone();
+            let mut done = false;
+            for (si, style) in [crate::piecemap::Style::Detailed, crate::piecemap::Style::Compact].into_iter().enumerate() {
+                let Some(map) = crate::piecemap::map(&layout, number[c], style, Some(&ol)) else { break };
+                let (mw, mh) = (map.size.x / 2.0, map.size.y / 2.0);
+                for (fi, f) in faces.iter().enumerate().filter(|(_, f)| f.lo == c || f.hi == c) {
+                    let into = if f.lo == c { -1.0 } else { 1.0 };
+                    let clear = |p: &DVec3, r: f64| keep_out.iter().filter(|k| k.0 == fi).all(|k| k.1.distance(*p) >= k.2 + r);
+                    let spot = match o.shell {
+                        None => {
+                            let r = (mw * mw + mh * mh).sqrt() + 1.0;
+                            face_spots(m, &bvh, f, r, 1.0).into_iter().flatten().filter(|(p, _)| clear(p, r)).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(p, _)| (p, r))
+                        }
+                        Some(t) => {
+                            let (hw, hh) = (mw + 1.5, mh + 1.5);
+                            let r = (hw * hw + hh * hh).sqrt();
+                            let depth = hw.min(hh) + 1.5;
+                            let n = axis_vec(f.axis) * into;
+                            let mut cands: Vec<(DVec3, f64)> = face_spots(m, &bvh, f, r + 0.5, 1.0).into_iter().flatten().filter(|(p, d)| *d <= r + t - 0.5 && clear(p, r)).collect();
+                            cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+                            cands
+                                .into_iter()
+                                .take(30)
+                                .find(|(p, _)| [0.0, 0.5, 1.0].iter().all(|k| crate::split::dist_to_surface(m, &bvh, *p + n * (k * depth), r + 5.0) >= r + 0.3))
+                                .map(|(p, _)| (p, r))
+                        }
+                    };
+                    if let Some((p, r)) = spot {
+                        if o.shell.is_some() {
+                            pads[c].push(crate::piecemap::roof_tab(p, f.axis, mw + 1.5, mh + 1.5, &[into]));
+                        }
+                        holes[c].extend(crate::piecemap::map_cutters(&map, p, f.axis, into, 0.5));
+                        keep_out.push((fi, p, r));
+                        map_count[si] += 1;
+                        done = true;
+                        break;
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+            if !done {
+                map_count[2] += 1;
             }
         }
     }
@@ -989,7 +1035,7 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
                     crate::scancolor::fill_unset_from(m, &mut piece);
                 }
                 if piece.tris.len() >= 4 && piece.volume() > 1.0 {
-                    pieces.push(Piece { number: number[c], mesh: piece });
+                    pieces.push(Piece { number: number[c], cell: [c % dims[0], (c / dims[0]) % dims[1], c / (dims[0] * dims[1])], mesh: piece });
                 }
                 progress(pieces.len(), total);
             }
@@ -999,7 +1045,7 @@ pub fn cut(m: &Mesh, plan: &Plan, o: &CutOptions, progress: &dyn Fn(usize, usize
         return Err("Cutting failed — the scan may not be a closed solid. Try Clean up first.".into());
     }
     let volume = pieces.iter().map(|p| p.mesh.volume()).sum();
-    Ok(CutResult { pieces, volume, solid_volume: m.volume(), joints, unlabelled })
+    Ok(CutResult { pieces, layout, maps: map_count, volume, solid_volume: m.volume(), joints, unlabelled })
 }
 
 // ------------------------------------------------------------------ plates
@@ -1059,7 +1105,7 @@ mod tests {
         let plan = auto_plan(&m.bounds(), DVec3::new(290.0, 300.0, 300.0));
         assert_eq!(plan.cuts[2].len(), 1);
         assert!(plan.cuts[0].is_empty() && plan.cuts[1].is_empty());
-        let r = cut(&m, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: None, rims: false }, &|_, _| {}).unwrap();
+        let r = cut(&m, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: None, rims: false, maps: false }, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         assert_eq!(r.joints, 2);
         assert_eq!(r.unlabelled, 0);
@@ -1077,8 +1123,8 @@ mod tests {
         // a 300 mm ball cut in two: a 4 mm skin with solid pads for the pins
         let s = crate::shapes::Shape::Sphere { steps: 96 }.generate(DVec3::splat(300.0));
         let plan = Plan { cuts: [vec![], vec![], vec![150.0]] };
-        let solid = cut(&s, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: None, rims: false }, &|_, _| {}).unwrap();
-        let hollow = cut(&s, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: false }, &|_, _| {}).unwrap();
+        let solid = cut(&s, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: None, rims: false, maps: false }, &|_, _| {}).unwrap();
+        let hollow = cut(&s, &plan, &CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: false, maps: false }, &|_, _| {}).unwrap();
         assert_eq!(hollow.pieces.len(), 2);
         assert!(hollow.joints >= 2, "{}", hollow.joints);
         assert_eq!(hollow.unlabelled, 0);
@@ -1095,7 +1141,7 @@ mod tests {
         let mut m = crate::parts::cube(DVec3::new(-60.0, -20.0, 0.0), DVec3::new(-20.0, 20.0, 400.0));
         m.append(&crate::parts::cube(DVec3::new(20.0, -20.0, 0.0), DVec3::new(60.0, 20.0, 400.0)));
         let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
-        let r = cut(&m, &plan, &CutOptions { joint: Joint::Magnets { d: 6.0, thick: 3.0 }, gap: 0.1, labels: true, shell: None, rims: false }, &|_, _| {}).unwrap();
+        let r = cut(&m, &plan, &CutOptions { joint: Joint::Magnets { d: 6.0, thick: 3.0 }, gap: 0.1, labels: true, shell: None, rims: false, maps: false }, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         assert!(r.joints >= 2, "{}", r.joints);
     }
@@ -1133,7 +1179,7 @@ mod tests {
     fn lips_fit_their_grooves() {
         let m = tall_box();
         let plan = Plan { cuts: [vec![], vec![], vec![250.0]] };
-        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: None, rims: false };
+        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: None, rims: false, maps: false };
         let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         assert_eq!(r.joints, 1);
@@ -1158,7 +1204,7 @@ mod tests {
     fn hollow_pieces_get_lips_in_the_thick_wall() {
         let s = crate::shapes::Shape::Sphere { steps: 96 }.generate(DVec3::splat(300.0));
         let plan = Plan { cuts: [vec![], vec![], vec![150.0]] };
-        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: true };
+        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: true, maps: false };
         let r = cut(&s, &plan, &o, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         assert_eq!(r.joints, 1);
@@ -1221,7 +1267,7 @@ mod lip_regressions {
             v.x += (v.y * 0.21).sin() * 4.0;
         }
         let plan = Plan { cuts: [vec![], vec![], vec![60.0]] };
-        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: None, rims: false };
+        let o = CutOptions { joint: Joint::Lip { w: 3.0, h: 4.0 }, gap: 0.15, labels: true, shell: None, rims: false, maps: false };
         let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
         assert_eq!(r.joints, 1);
         for p in &r.pieces {
@@ -1237,7 +1283,7 @@ mod lip_regressions {
     fn default_hollow_settings_get_pins() {
         let m = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(257.0, 99.0, 400.0));
         let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
-        let o = CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: true };
+        let o = CutOptions { joint: Joint::Pins { d: 6.0, depth: 8.0 }, gap: 0.15, labels: true, shell: Some(4.0), rims: true, maps: false };
         let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
         assert!(r.joints >= 2, "{} pins", r.joints);
         // and the inside corners of the skin come out clean: no paper-thin folds
@@ -1254,7 +1300,7 @@ mod lip_regressions {
     fn hollow_box_pieces_print_closed_end_down() {
         let m = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(257.0, 99.0, 400.0));
         let plan = Plan { cuts: [vec![], vec![], vec![200.0]] };
-        let o = CutOptions { joint: Joint::Pins { d: 5.0, depth: 6.0 }, gap: 0.15, labels: true, shell: Some(6.0), rims: true };
+        let o = CutOptions { joint: Joint::Pins { d: 5.0, depth: 6.0 }, gap: 0.15, labels: true, shell: Some(6.0), rims: true, maps: false };
         let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
         assert_eq!(r.pieces.len(), 2);
         for p in &r.pieces {
@@ -1266,6 +1312,34 @@ mod lip_regressions {
             let best = crate::tools::best_orientation(&pm);
             let after = pm.transformed(&glam::DMat4::from_quat(best)).bounds();
             assert!(after.size().z > 150.0, "piece {} laid down: {:?}", p.number, after.size());
+        }
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn check_errors(m: &Mesh) -> Vec<String> {
+        let inp = crate::check::CheckInput { objects: vec![(1, "p".into(), m.clone())], loose_holes: vec![], hidden: vec![], csg_warnings: vec![], filament_names: vec!["a".into()], filament_materials: vec![], printer: crate::scene::Printer::default(), overhang_deg: 45.0 };
+        crate::check::run(&inp).issues.iter().filter(|i| i.severity == crate::check::Severity::Error && !["Too tall", "Floating above the build plate", "Below the build plate", "Outside the print area"].contains(&i.title.as_str())).map(|i| i.title.clone()).collect()
+    }
+
+    #[test]
+    fn pieces_get_maps() {
+        let m = crate::shapes::Shape::Box { radius: 0.0, steps: 1 }.generate(DVec3::new(400.0, 120.0, 400.0));
+        let plan = Plan { cuts: [vec![0.0], vec![], vec![200.0]] };
+        for shell in [None, Some(6.0)] {
+            let o = CutOptions { joint: Joint::Pins { d: 5.0, depth: 6.0 }, gap: 0.15, labels: true, shell, rims: shell.is_some(), maps: true };
+            let r = cut(&m, &plan, &o, &|_, _| {}).unwrap();
+            assert_eq!(r.pieces.len(), 4, "shell {shell:?}");
+            assert_eq!(r.maps[0], 4, "shell {shell:?}: maps {:?}", r.maps);
+            assert_eq!(r.layout.total(), 4);
+            for p in &r.pieces {
+                assert!(crate::tools::is_closed(&p.mesh), "shell {shell:?}: piece {} not closed", p.number);
+                let errs = check_errors(&p.mesh);
+                assert!(errs.is_empty(), "shell {shell:?}: piece {}: {errs:?}", p.number);
+            }
         }
     }
 }

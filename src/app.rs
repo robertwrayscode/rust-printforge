@@ -439,6 +439,7 @@ pub struct App {
     upd: UpdateState,
     guide: GuideState,
     fixw: FixWalk,
+    asm: Option<AsmView>,
     screenshot: Option<(PathBuf, u32)>,
 }
 
@@ -585,6 +586,7 @@ impl App {
             upd: UpdateState::default(),
             guide: GuideState::default(),
             fixw: FixWalk::default(),
+            asm: None,
             screenshot: screenshot.map(|p| (p, 0)),
         }
     }
@@ -3011,6 +3013,11 @@ impl App {
             return;
         }
         self.geometry_dirty = false;
+        if self.asm.is_some() {
+            self.assembly_entries();
+            self.rebuild_batches();
+            return;
+        }
         let mut old: HashMap<u64, Entry> = self.entries.drain(..).map(|e| (e.id, e)).collect();
         for o in self.doc.objects.clone() {
             if !o.visible {
@@ -3065,6 +3072,7 @@ impl App {
         }
         for e in self.entries.iter().filter(|_| self.preview.is_none()) {
             let sel = self.selection.contains(&e.id);
+            let asm_col = self.asm_colour(e.id);
             for t in 0..e.mesh.tris.len() {
                 let [a, b, c] = e.mesh.tri_points(t);
                 let (a, b, c) = (a.as_vec3(), b.as_vec3(), c.as_vec3());
@@ -3072,7 +3080,7 @@ impl App {
                     holes.tri(a, b, c, crate::theme::hole_color(sel));
                 } else {
                     let ci = e.mesh.colors[t];
-                    let col = fil.get(ci as usize).map(|f| f.color).unwrap_or([200, 200, 200]);
+                    let col = asm_col.unwrap_or_else(|| fil.get(ci as usize).map(|f| f.color).unwrap_or([200, 200, 200]));
                     if self.xray {
                         holes.tri(a, b, c, rgba(col, 0.28));
                     } else {
@@ -4162,6 +4170,7 @@ impl App {
             _ => {}
         }
         ui.checkbox(&mut self.big.labels, "Number the joining faces").on_hover_text("Each joining face gets e.g. \"3-7\": this is piece 3, and it joins piece 7 (whose face says 7-3)");
+        ui.checkbox(&mut self.big.maps, "Press a map into each piece (where it goes)").on_hover_text("A small grid of all the pieces on a cut face, with this one filled in, the front marked, and the pieces it joins");
         ui.add_space(4.0);
         let can = !busy && fits && cells > 1;
         if ui.add_enabled(can, egui::Button::new(RichText::new("Cut into pieces").strong())).on_disabled_hover_text(if cells <= 1 { "Add at least one cut" } else if !fits { "Some pieces are still too big" } else { "Working…" }).clicked() {
@@ -4357,6 +4366,284 @@ impl App {
                 self.status = format!("{name} is in ({:.0} × {:.0} × {:.0} mm). Big print is open in the Inspector: Tidy up, choose solid or hollow, then Cut into pieces.", sz.x, sz.y, sz.z);
             }
         }
+    }
+
+    /// Show a Big print cut put back together: every piece where it sat in the original,
+    /// numbered, with the glue order beside it.
+    fn enter_assembly(&mut self, group: u64) {
+        let Some(asm) = self.doc.assemblies.iter().find(|a| a.id == group).cloned() else { return };
+        let mut pieces = vec![];
+        let cur = self.doc.plate;
+        let mut lists: Vec<(usize, Vec<Object>)> = vec![(cur, self.doc.objects.clone())];
+        for (i, p) in self.doc.plates.iter().enumerate() {
+            if i != cur {
+                lists.push((i, p.clone()));
+            }
+        }
+        let mut bounds = Aabb::empty();
+        for (plate, objs) in lists {
+            for o in objs {
+                let Some(tag) = o.piece.clone().filter(|t| t.group == group) else { continue };
+                let mut o0 = o.clone();
+                o0.pos = DVec3::ZERO;
+                o0.rot = DVec3::ZERO;
+                o0.mirror = [false; 3];
+                let mut m = self.cache.world_mesh(&o0);
+                let t = DMat4::from_cols_array(&tag.to_orig);
+                for v in &mut m.verts {
+                    *v = t.transform_point3(*v);
+                }
+                let b = m.bounds();
+                bounds.grow(b.min);
+                bounds.grow(b.max);
+                pieces.push(AsmPiece { id: o.id, number: tag.number, centre: b.center(), plate, mesh: Arc::new(m) });
+            }
+        }
+        if pieces.is_empty() {
+            self.status = "None of this cut's pieces are left in the project.".into();
+            return;
+        }
+        pieces.sort_by_key(|p| p.number);
+        let missing = asm.layout.total().saturating_sub(pieces.len());
+        let saved = self.camera.clone();
+        self.camera.target = bounds.center();
+        self.camera.dist = (bounds.size().length() * 1.5).max(80.0);
+        self.camera.yaw = -60.0;
+        self.camera.pitch = 24.0;
+        self.preview = None;
+        self.leave_fix();
+        self.asm = Some(AsmView { group, name: asm.name.clone(), layout: asm.layout.clone(), size: asm.size, explode: 0.25, pieces, centre: bounds.center(), saved, saved_sel: std::mem::take(&mut self.selection), pdf: None });
+        self.geometry_dirty = true;
+        self.status = if missing > 0 { format!("{missing} of the pieces have been deleted, so they're missing from the map.") } else { "Assembly map: drag to turn it, click a piece to see where it goes.".into() };
+    }
+
+    fn leave_assembly(&mut self) {
+        if let Some(a) = self.asm.take() {
+            let _ = a.group;
+            self.camera = a.saved;
+            self.selection = a.saved_sel.into_iter().filter(|id| self.doc.find(*id).is_some()).collect();
+        }
+        self.geometry_dirty = true;
+    }
+
+    /// The pieces' meshes as shown: pulled apart from the middle by the explode amount.
+    fn assembly_entries(&mut self) {
+        let Some(a) = &self.asm else { return };
+        self.entries.clear();
+        for p in &a.pieces {
+            let off = (p.centre - a.centre) * a.explode as f64;
+            let mut m = (*p.mesh).clone();
+            m.translate(off);
+            let key = p.id ^ (a.explode.to_bits() as u64) << 20;
+            self.entries.push(Entry { id: p.id, key, hole: false, mesh: m, bvh: None });
+        }
+    }
+
+    fn asm_colour(&self, id: u64) -> Option<[u8; 3]> {
+        let a = self.asm.as_ref()?;
+        let n = a.pieces.iter().find(|p| p.id == id)?.number;
+        const PAL: [[u8; 3]; 10] = [[110, 160, 230], [240, 170, 90], [120, 200, 140], [230, 120, 130], [180, 140, 220], [100, 200, 210], [230, 200, 90], [200, 150, 120], [150, 190, 90], [220, 130, 200]];
+        Some(PAL[(n - 1) % PAL.len()])
+    }
+
+    fn asm_viewport(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.last_view_rect = rect;
+        let aspect = (rect.width() / rect.height().max(1.0)) as f64;
+        let renderer = self.renderer.clone();
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| unsafe {
+                renderer.lock().unwrap().paint(painter.gl());
+            })),
+        });
+        // turn, slide, zoom
+        let delta = resp.drag_delta();
+        if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+            self.camera.yaw -= delta.x as f64 * 0.35;
+            self.camera.pitch = (self.camera.pitch + delta.y as f64 * 0.35).clamp(-89.9, 89.9);
+        } else if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Primary) {
+            let s = self.camera.dist * 0.0016;
+            let v = self.camera.view().inverse();
+            self.camera.target += (-v.transform_vector3(DVec3::X) * delta.x as f64 + v.transform_vector3(DVec3::Y) * delta.y as f64) * s;
+        }
+        if resp.hovered() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let k = (-(scroll as f64) * 0.0018).exp() / zoom as f64;
+            self.camera.dist = (self.camera.dist * k).clamp(5.0, 5000.0);
+        }
+        self.refresh_world();
+        if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.selection = self.pick(rect, p).map(|h| vec![self.entries[h.entry].id]).unwrap_or_default();
+                self.geometry_dirty = true;
+            }
+        }
+        {
+            let mut r = self.renderer.lock().unwrap();
+            r.view_proj = (self.camera.proj(aspect) * self.camera.view()).as_mat4();
+            r.clear = crate::theme::clear_color();
+            r.eye = self.camera.eye().as_vec3();
+        }
+        // the numbers, on each piece
+        let painter = ui.painter_at(rect);
+        let Some(a) = &self.asm else { return };
+        let mut labels: Vec<(f32, Pos2, usize, bool, [u8; 3])> = vec![];
+        for p in &a.pieces {
+            let c = p.centre + (p.centre - a.centre) * a.explode as f64;
+            if let Some(q) = self.camera.project(rect, c) {
+                let depth = (c - self.camera.eye()).length() as f32;
+                labels.push((depth, q, p.number, self.selection.contains(&p.id), self.asm_colour(p.id).unwrap_or([120, 120, 120])));
+            }
+        }
+        // far ones first, so near numbers sit on top
+        labels.sort_by(|x, y| y.0.total_cmp(&x.0));
+        for (_, q, n, sel, col) in labels {
+            let r = if sel { 17.0 } else { 13.0 };
+            let dark = Color32::from_rgb(col[0] / 2, col[1] / 2, col[2] / 2);
+            painter.circle_filled(q, r, if sel { Color32::from_rgb(255, 40, 150) } else { dark });
+            painter.circle_stroke(q, r, Stroke::new(2.0, Color32::WHITE));
+            painter.text(q, egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(if sel { 17.0 } else { 13.0 }), Color32::WHITE);
+        }
+        if a.pdf.is_none() {
+            painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, format!("Assembly map — {}", a.name), egui::FontId::proportional(16.0), crate::theme::accent());
+        }
+    }
+
+    /// The panel beside the assembly view: explode, glue order, the chosen piece, PDF.
+    fn asm_window(&mut self, ctx: &egui::Context) {
+        let Some(a) = &self.asm else { return };
+        if a.pdf.is_some() {
+            return; // taking the picture for the PDF
+        }
+        let layout = a.layout.clone();
+        let mut explode = a.explode;
+        let sel = self.selection.first().and_then(|id| a.pieces.iter().find(|p| p.id == *id)).map(|p| (p.number, p.plate, p.id));
+        let ids: Vec<(usize, u64)> = a.pieces.iter().map(|p| (p.number, p.id)).collect();
+        let mut leave = false;
+        let mut goto: Option<(usize, u64)> = None;
+        let mut pick: Option<u64> = None;
+        let mut pdf = false;
+        egui::Window::new("Assembly map").collapsible(true).resizable(false).default_width(320.0).anchor(egui::Align2::RIGHT_TOP, [-12.0, 120.0]).show(ctx, |ui| {
+            ui.set_width(320.0);
+            let [nx, ny, nz] = layout.dims;
+            ui.label(RichText::new(format!("{} pieces · {nx} across × {ny} front to back × {nz} high", layout.total())).small().weak());
+            ui.add(egui::Slider::new(&mut explode, 0.0..=0.8).text("pull apart").show_value(false));
+            ui.separator();
+            match sel {
+                Some((n, plate, id)) => {
+                    ui.label(RichText::new(format!("Piece {n}")).size(16.0).strong());
+                    let nb: Vec<String> = layout.neighbours(n).iter().map(|(m, side)| format!("{m} ({side})")).collect();
+                    if !nb.is_empty() {
+                        ui.label(format!("Joins {}", nb.join(", ")));
+                    }
+                    ui.label(RichText::new(format!("On plate {}", plate + 1)).small().weak());
+                    if ui.button("Show it on its plate").clicked() {
+                        goto = Some((plate, id));
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Click a piece to see what it joins.").weak());
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new("Glue order").strong());
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                let mut order: Vec<(usize, [usize; 3])> = layout.cells.clone();
+                order.sort_by_key(|(n, c)| (c[2], c[1], c[0], *n));
+                for (k, (step, (n, _))) in layout.steps().iter().zip(order.iter()).enumerate() {
+                    let here = sel.map(|s| s.0) == Some(*n);
+                    let r = ui.selectable_label(here, format!("{}. {step}", k + 1));
+                    if r.clicked() {
+                        pick = ids.iter().find(|x| x.0 == *n).map(|x| x.1);
+                    }
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new("Each piece also has its own map pressed into a cut face.").small().weak());
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Save as PDF…").strong()).on_hover_text("A page with this picture, a grid of every level and the glue order, to print and keep by your bench").clicked() {
+                    pdf = true;
+                }
+                if ui.button("Back to the plates").clicked() {
+                    leave = true;
+                }
+            });
+        });
+        if let Some(a) = self.asm.as_mut() {
+            if (a.explode - explode).abs() > 1e-4 {
+                a.explode = explode;
+                self.geometry_dirty = true;
+            }
+        }
+        if let Some(id) = pick {
+            self.selection = vec![id];
+            self.geometry_dirty = true;
+        }
+        if pdf {
+            let name = self.asm.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+            let path = match std::env::var("ROBOFORGE_PDF_TO") {
+                Ok(p) => Some(PathBuf::from(p)),
+                Err(_) => rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{name} assembly map.pdf")).save_file(),
+            };
+            if let Some(path) = path {
+                if let Some(a) = self.asm.as_mut() {
+                    a.pdf = Some((path, 0));
+                }
+            }
+        }
+        if let Some((plate, id)) = goto {
+            self.leave_assembly();
+            self.doc.switch_plate(plate);
+            self.selection = vec![id];
+            self.geometry_dirty = true;
+            self.fit_next = true;
+        }
+        if leave {
+            self.leave_assembly();
+        }
+    }
+
+    /// Taking the picture for the PDF: wait a couple of frames with the panel hidden, ask for
+    /// a screenshot, then crop it to the view and write the file.
+    fn asm_pdf_step(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.asm.as_mut() else { return };
+        let Some((path, frame)) = a.pdf.clone() else { return };
+        let shot = ctx.input(|i| i.raw.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        if let Some(img) = shot {
+            let ppp = ctx.pixels_per_point();
+            let r = self.last_view_rect;
+            let (x0, y0) = ((r.min.x * ppp) as usize, (r.min.y * ppp) as usize);
+            let (w, h) = (((r.width() * ppp) as usize).min(img.size[0].saturating_sub(x0)), ((r.height() * ppp) as usize).min(img.size[1].saturating_sub(y0)));
+            let mut rgb = Vec::with_capacity(w * h * 3);
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    let p = img.pixels[y * img.size[0] + x];
+                    rgb.extend([p.r(), p.g(), p.b()]);
+                }
+            }
+            let pic = crate::asmpdf::Picture { width: w as u32, height: h as u32, rgb };
+            let a = self.asm.as_mut().unwrap();
+            a.pdf = None;
+            let date = chrono::Local::now().format("%B %-d, %Y").to_string();
+            let bytes = crate::asmpdf::build(&a.name, &a.layout, a.size.to_array(), Some(&pic), env!("CARGO_PKG_VERSION"), &date);
+            self.status = match std::fs::write(&path, bytes) {
+                Ok(()) => format!("Saved the assembly map to {}.", path.display()),
+                Err(e) => format!("Couldn't save the PDF: {e}"),
+            };
+            return;
+        }
+        if frame == 2 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        if frame > 60 {
+            a.pdf = None;
+            self.status = "Couldn't take the picture for the PDF.".into();
+            return;
+        }
+        a.pdf = Some((path, frame + 1));
+        ctx.request_repaint();
     }
 
     fn set_tool(&mut self, tool: Tool) {
@@ -4849,7 +5136,7 @@ impl App {
             3 => crate::bigprint::Joint::Lip { w: self.big.lip_w, h: self.big.lip_h },
             _ => crate::bigprint::Joint::None,
         };
-        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels, shell: if self.big.hollow { Some(self.big.skin) } else { None }, rims: self.big.rims };
+        let opts = crate::bigprint::CutOptions { joint, gap: if self.big.joint == 1 { 0.1 } else { gap }, labels: self.big.labels, shell: if self.big.hollow { Some(self.big.skin) } else { None }, rims: self.big.rims, maps: self.big.maps };
         let progress = Arc::new(std::sync::Mutex::new((0, 0, "Finding joints…".to_string())));
         let pr = progress.clone();
         let (tx, rx) = mpsc::channel();
@@ -4892,6 +5179,10 @@ impl App {
                 self.touch();
             }
             BigDone::Cut(r, joint) => {
+                // remember where every piece goes, for its assembly map
+                let group = self.doc.alloc_id();
+                let whole = self.world_bounds(id).size();
+                self.doc.assemblies.push(crate::scene::Assembly { id: group, name: o.name.clone(), layout: r.layout.clone(), size: whole });
                 self.doc.objects.retain(|x| x.id != id);
                 // pieces keep their upright orientation: each one stands on a flat cut face
                 let mut items: Vec<(Object, DVec2)> = vec![];
@@ -4900,10 +5191,13 @@ impl App {
                     // a hollow top piece prints better on its closed end than on its open rim
                     let q = crate::tools::upright_or_flipped(&p.mesh);
                     let pm = if q == DQuat::IDENTITY { p.mesh } else { p.mesh.transformed(&DMat4::from_quat(q)) };
-                    let (mm, size, _) = normalize_mesh(pm);
+                    let (mm, size, off) = normalize_mesh(pm);
                     let nid = self.doc.alloc_id();
                     let mut ob = Object::new(nid, &format!("Piece {}", p.number), Kind::Mesh(Arc::new(mm)), size);
                     ob.color = o.color;
+                    // its own mesh -> where it sat: undo the move to the origin, then the flip
+                    let to_orig = DMat4::from_quat(q.inverse()) * DMat4::from_translation(off);
+                    ob.piece = Some(crate::scene::PieceTag { group, number: p.number, to_orig: to_orig.to_cols_array() });
                     items.push((ob, DVec2::new(size.x, size.y)));
                 }
                 let mut pins = 0;
@@ -4951,7 +5245,12 @@ impl App {
                 };
                 let saved = if r.volume < r.solid_volume * 0.8 { format!(" The skin uses about {:.0}% of the plastic of solid pieces.", 100.0 * r.volume / r.solid_volume.max(1.0)) } else { String::new() };
                 let unl = if r.unlabelled > 0 { format!(" {} joining face(s) were too small for a number.", r.unlabelled) } else { String::new() };
-                self.status = format!("Cut into {npieces} pieces on {} plate{}{jt}.{saved}{unl}", plates_needed, if plates_needed == 1 { "" } else { "s" });
+                let maps = if r.maps[0] + r.maps[1] > 0 {
+                    if r.maps[2] > 0 { format!(" {} pieces had no room for a map.", r.maps[2]) } else { " Each piece has a map of where it goes.".to_string() }
+                } else {
+                    String::new()
+                };
+                self.status = format!("Cut into {npieces} pieces on {} plate{}{jt}.{saved}{unl}{maps} See them together: Assembly map in the Inspector.", plates_needed, if plates_needed == 1 { "" } else { "s" });
             }
         }
     }
@@ -5701,6 +6000,22 @@ impl App {
                 if ui.button("Fit all (F)").clicked() {
                     self.fit_view(false);
                     ui.close();
+                }
+                if self.asm.is_some() {
+                    if ui.button("Close the assembly map").clicked() {
+                        self.leave_assembly();
+                        ui.close();
+                    }
+                } else if !self.doc.assemblies.is_empty() {
+                    ui.menu_button("Assembly map", |ui| {
+                        let list: Vec<(u64, String)> = self.doc.assemblies.iter().map(|a| (a.id, format!("{} ({} pieces)", a.name, a.layout.total()))).collect();
+                        for (g, n) in list {
+                            if ui.button(n).clicked() {
+                                self.enter_assembly(g);
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 if ui.button("Printer status…").on_hover_text("Watch your H2C's progress on the local network").clicked() {
                     self.printer_win = Some(crate::printer::Conn::load());
@@ -6789,6 +7104,7 @@ impl App {
         let id = sel[0];
         let Some(mut o) = self.doc.find(id).cloned() else { return };
         let mut open_sketch = None;
+        let mut open_asm: Option<u64> = None;
         let before = format!("{:?}", (&o.name, &o.kind_debug(), o.size, o.pos, o.rot, o.hole, o.color, &o.mirror));
         ui.horizontal(|ui| {
             crate::theme::section(ui, "Inspector");
@@ -6847,8 +7163,28 @@ impl App {
         } else if let Kind::Mesh(m) = &o.kind {
             ui.label(format!("Mesh · {} triangles", m.tris.len()));
         }
+        if let Some(tag) = o.piece.clone() {
+            if let Some(asm) = self.doc.assemblies.iter().find(|a| a.id == tag.group) {
+                let total = asm.layout.total();
+                let nb: Vec<String> = asm.layout.neighbours(tag.number).iter().map(|(m, side)| format!("{m} ({side})")).collect();
+                egui::Frame::new().fill(crate::theme::accent_soft()).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(format!("Piece {} of {total} · {}", tag.number, asm.name)).strong());
+                    if !nb.is_empty() {
+                        ui.label(RichText::new(format!("Joins {}", nb.join(", "))).small());
+                    }
+                    if ui.button(RichText::new("Assembly map").strong()).on_hover_text("See every piece put back together, numbered, with the order to glue them").clicked() {
+                        open_asm = Some(tag.group);
+                    }
+                });
+            }
+        }
         if open_sketch.is_some() {
             self.sketch = open_sketch;
+        }
+        if let Some(g) = open_asm {
+            self.enter_assembly(g);
+            return;
         }
         if !o.hole {
             egui::CollapsingHeader::new("Round / bevel edges").id_salt("edges_hdr").show(ui, |ui| {
@@ -7244,6 +7580,10 @@ impl App {
     // ---------------------------------------------------------- viewport
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
+        if self.asm.is_some() {
+            self.asm_viewport(ui);
+            return;
+        }
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         self.last_view_rect = rect;
@@ -8273,6 +8613,12 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        if self.asm.is_some() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                self.leave_assembly();
+            }
+            return;
+        }
         let mut nudge = DVec3::ZERO;
         let mut print_now = false;
         let step = if self.snap > 0.0 { self.snap } else { 1.0 };
@@ -9027,7 +9373,11 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("tools").show(ui, |ui| self.tool_bar(ui));
+        egui::Panel::top("tools").show(ui, |ui| {
+            // the tools work on the plates, not on the assembly map
+            let on = self.asm.is_none();
+            ui.add_enabled_ui(on, |ui| self.tool_bar(ui));
+        });
         if self.upd.banner() {
             egui::Panel::top("update").frame(egui::Frame::default().fill(crate::theme::accent_soft()).inner_margin(egui::Margin::symmetric(8, 5))).show(ui, |ui| self.update_bar(ui, &ctx));
         }
@@ -9047,6 +9397,8 @@ impl eframe::App for App {
         self.guide_window(&ctx);
         self.guide_tip(&ctx);
         self.fix_window(&ctx);
+        self.asm_window(&ctx);
+        self.asm_pdf_step(&ctx);
         self.picture_windows(&ctx);
         // drop-target hint
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -9176,6 +9528,32 @@ fn ctx_open_url(ctx: &egui::Context, url: &str) {
     ctx.open_url(egui::OpenUrl::new_tab(url));
 }
 
+/// The assembly map being shown in the view.
+struct AsmView {
+    group: u64,
+    name: String,
+    layout: crate::piecemap::Layout,
+    size: DVec3,
+    /// how far the pieces are pulled apart (0 = together)
+    explode: f32,
+    pieces: Vec<AsmPiece>,
+    centre: DVec3,
+    /// the view and selection to go back to
+    saved: Camera,
+    saved_sel: Vec<u64>,
+    /// saving a PDF: where, and frames waited for the picture
+    pdf: Option<(PathBuf, u32)>,
+}
+
+struct AsmPiece {
+    id: u64,
+    number: usize,
+    /// where it sat in the original part
+    mesh: Arc<Mesh>,
+    centre: DVec3,
+    plate: usize,
+}
+
 /// The print-check walkthrough and the markers on the problem being shown.
 #[derive(Default)]
 struct FixWalk {
@@ -9244,6 +9622,8 @@ pub static PENDING_IMPORT: std::sync::Mutex<Option<io::ImportResult>> = std::syn
 
 /// Settings and state of the Big print section.
 struct BigPrint {
+    /// press a map of where it goes into each piece
+    maps: bool,
     /// the part the section was last shown for
     for_id: Option<u64>,
     scraps: bool,
@@ -9276,7 +9656,7 @@ struct BigPrint {
 
 impl Default for BigPrint {
     fn default() -> Self {
-        BigPrint { for_id: None, scraps: true, fill: true, smooth: false, lip_w: 3.0, lip_h: 4.0, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
+        BigPrint { maps: true, for_id: None, scraps: true, fill: true, smooth: false, lip_w: 3.0, lip_h: 4.0, detail: 1, base_mm: 0.0, plan: None, joint: 0, pin_d: 6.0, pin_depth: 8.0, mag_d: 6.0, mag_t: 3.0, labels: true, hollow: false, skin: 4.0, rims: true, report: None, job: None, preview: None, open_next: false }
     }
 }
 

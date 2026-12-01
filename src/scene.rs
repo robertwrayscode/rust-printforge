@@ -39,6 +39,31 @@ pub struct Object {
     /// Per-triangle painted filament (NO_COLOR = unpainted) for the object's local mesh.
     #[serde(default)]
     pub paint: Option<Vec<u8>>,
+    /// This is a piece of a Big print cut: which one, and where it sat in the original.
+    #[serde(default)]
+    pub piece: Option<PieceTag>,
+}
+
+/// A piece of a Big print cut.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PieceTag {
+    /// the cut (an `Assembly` in the document)
+    pub group: u64,
+    pub number: usize,
+    /// from the object's own mesh (at no position or rotation) back to where the piece sat
+    /// in the original part
+    pub to_orig: [f64; 16],
+}
+
+/// A Big print cut: where every piece goes and the order to glue them in.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Assembly {
+    pub id: u64,
+    /// the part that was cut
+    pub name: String,
+    pub layout: crate::piecemap::Layout,
+    /// size of the whole part (mm)
+    pub size: DVec3,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,11 +134,14 @@ pub struct Document {
     pub plates: Vec<Vec<Object>>,
     #[serde(default)]
     pub plate: usize,
+    /// Big print cuts, for their assembly maps.
+    #[serde(default)]
+    pub assemblies: Vec<Assembly>,
 }
 
 impl Default for Document {
     fn default() -> Self {
-        Document { version: 1, objects: vec![], filaments: default_filaments(), printer: Printer::default(), next_id: 1, plates: vec![], plate: 0 }
+        Document { version: 1, objects: vec![], filaments: default_filaments(), printer: Printer::default(), next_id: 1, plates: vec![], plate: 0, assemblies: vec![] }
     }
 }
 
@@ -211,6 +239,7 @@ impl Object {
             visible: true,
             locked: false,
             paint: None,
+            piece: None,
         }
     }
 

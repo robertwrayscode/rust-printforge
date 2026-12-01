@@ -37,6 +37,8 @@ pub mod settings;
 pub mod updater;
 pub mod guide;
 pub mod fixguide;
+pub mod piecemap;
+pub mod asmpdf;
 pub mod history;
 pub mod imaging;
 pub mod parts;
