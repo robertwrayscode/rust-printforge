@@ -462,6 +462,21 @@ pub const SECTIONS: &[Section] = &[
                 keywords: "push toy pull toy walking trot legs wings flap wheels unicorn horn mane tail pegasus horse animal automata rolling",
             },
             Feature {
+                title: "Step-down gears",
+                what: "A set of gears on a base: twist the first one several times and the last one goes round once, slowly. You choose the ratio and RoboForge picks the teeth, spaces the posts and stacks the gears so they mesh.",
+                steps: &[
+                    "File > New from template > Step-down gears. It is 12 to 1, the same as a clock's minute hand to its hour hand.",
+                    "Click Try it, then click the first gear (or drag it) to watch them all turn. Try it says how far each gear goes for one full turn.",
+                    "For another ratio, ask the AI helper: \"step-down gears, 60 to 1\". Anything from 1 to 100 works.",
+                    "Plate 2 has every part laid flat to print. For your own set, click Lay the parts flat to print in Try it.",
+                    "After printing: put each gear on its pin, lowest first, and push a cap on top.",
+                ],
+                tip: "Count turns with the arrows on the first and last gears. If the gears feel stiff, turn them back and forth a few times to wear them in.",
+                go: Go::Library("Moving"),
+                clip: None,
+                keywords: "gear gears gearbox gear train step down reduction ratio slow speed torque teeth clock hands",
+            },
+            Feature {
                 title: "Mechanism kit (cranks and link bars)",
                 what: "Four parts that fit each other, for making things that move: a Crank wheel (a wheel with an off-centre pin), Link bars (rods and levers), Pivot pegs (a pin to turn on) and Push caps (to keep parts on). A turning wheel pushes a link back and forth, which is how toy legs walk and wings flap.",
                 steps: &[

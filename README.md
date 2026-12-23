@@ -102,6 +102,9 @@ own settings in the Inspector:
   two flat halves that glue back to back. Three templates, or ask the AI helper. One is a
   **winged unicorn**: head, horn, ears, mane and tail are part of both halves, its
   legs have knees and hooves, and its wings have feathers.
+- **Step-down gears:** ask for a ratio from 1 to 100 and get a set of gears on a base, with the
+  teeth, spacing and stacking worked out. Try it shows how far each gear goes. One template
+  (12 to 1, like a clock's hands), or ask the AI helper for any other ratio.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its

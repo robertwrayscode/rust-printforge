@@ -2,6 +2,22 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.37.0 — 2026-12-23
+- **Step-down gears.** A set of gears on a base: twist the first one several times and the last
+  one goes round once.
+  - **File > New from template > Step-down gears (to try).** 12 to 1, the same as a clock's
+    minute hand to its hour hand. Plate 1 is put together for Try it, plate 2 is laid flat to
+    print.
+  - **Ask the AI helper** for "step-down gears, 60 to 1" or any ratio from 1 to 100. RoboForge
+    picks the tooth counts, spaces the posts, stacks the gears and checks them with Try it. If
+    no whole numbers of teeth make your ratio exactly, it uses the nearest and tells you.
+  - The first gear is tall, to twist with your fingers. The first and last have an arrow so you
+    can count turns. Everything prints flat without supports and is held on by push caps.
+- **Step gear**, a new part in the mechanism kit: a gear with a smaller gear on its back.
+- **Try it** now says how far each gear goes for one full turn of the one you're turning.
+- Not yet: a clock that runs by itself. That still needs a weight or spring to drive it and a
+  ticking part to keep time.
+
 ## 1.36.0 — 2026-12-23
 - **Winged unicorn push toy.** A new look for the push toy with wings: the body is shaped like a
   unicorn, with a head, horn, ears, mane and tail, the front legs have knees

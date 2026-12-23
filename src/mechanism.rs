@@ -197,7 +197,7 @@ fn extra(key: &str, p: Vec<f64>) -> Shape {
     Shape::Extra { key: key.into(), p, text: String::new() }
 }
 
-fn put(doc: &mut Document, name: &str, shape: Shape, size: Option<DVec3>, pos: DVec3, color: u8) -> u64 {
+pub(crate) fn put(doc: &mut Document, name: &str, shape: Shape, size: Option<DVec3>, pos: DVec3, color: u8) -> u64 {
     let size = size.or(shape.natural_size()).unwrap_or(DVec3::splat(20.0));
     let id = doc.alloc_id();
     let mut o = Object::new(id, name, Kind::Shape(shape), size);
@@ -961,7 +961,7 @@ pub fn lay_flat(doc: &mut Document, cache: &mut MeshCache) {
 
 /// Put each rectangle in the frontmost free spot it fits (its front-left corner is returned),
 /// or None if they don't all fit between `lo` and `hi`.
-fn fill_gaps(sizes: &[DVec2], lo: DVec2, hi: DVec2, gap: f64) -> Option<Vec<DVec2>> {
+pub(crate) fn fill_gaps(sizes: &[DVec2], lo: DVec2, hi: DVec2, gap: f64) -> Option<Vec<DVec2>> {
     let mut placed: Vec<(DVec2, DVec2)> = vec![];
     for size in sizes {
         // a part sits against the edge of the plate or against another part

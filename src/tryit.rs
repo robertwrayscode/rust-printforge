@@ -507,6 +507,45 @@ impl Motion {
     pub fn frame(&self, q: f64) -> Option<&Frame> {
         self.frames.iter().min_by(|a, b| (a.q - q).abs().total_cmp(&(b.q - q).abs()))
     }
+
+    /// How many turns another piece makes (minus = the other way) while this one goes all the
+    /// way round. None for a piece that doesn't keep turning, like a rod or a rocking lever.
+    pub fn turns_of(&self, piece: usize) -> Option<f64> {
+        let Joint::Turn { axis, .. } = self.joint else { return None };
+        if !self.full {
+            return None;
+        }
+        let u = axis.any_orthonormal_vector();
+        let w = axis.cross(u);
+        let (mut turned, mut last, mut back) = (0.0f64, 0.0f64, 0.0f64);
+        let mut pts: Vec<(f64, f64)> = vec![];
+        for f in &self.frames {
+            let Some((_, pose)) = f.poses.iter().find(|p| p.0 == piece) else { continue };
+            let d = pose.transform_vector3(u);
+            if d.dot(axis).abs() > 0.05 {
+                return None; // turns about some other line
+            }
+            let a = d.dot(w).atan2(d.dot(u)).to_degrees();
+            let step = (a - last + 540.0).rem_euclid(360.0) - 180.0;
+            last = a;
+            if turned.abs() > 1.0 && step * turned < 0.0 {
+                back += step.abs();
+            }
+            turned += step;
+            // leave out the start, where the play between the teeth is being taken up
+            if f.q >= 60.0 {
+                pts.push((f.q, turned));
+            }
+        }
+        if back > 1.0 || turned.abs() < 1.0 || pts.len() < 10 {
+            return None;
+        }
+        // the slope of a straight line through the points
+        let n = pts.len() as f64;
+        let (mx, my) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
+        let slope = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>() / pts.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>();
+        Some(slope)
+    }
 }
 
 /// Two pieces that are closer than they should be.
@@ -1685,6 +1724,16 @@ impl Report {
         }
         if !m.driven.is_empty() {
             t += &format!(" It moves {} as it goes.", names(self, &m.driven));
+            // gears: how far each one gets round for one turn of this one
+            let shares: Vec<String> = m.driven.iter().filter_map(|&d| {
+                let s = m.turns_of(d)?;
+                let way = if s > 0.0 { "the same way" } else { "the other way" };
+                let much = if s.abs() < 0.97 { format!("1/{} of a turn", crate::gears::plain((10.0 / s.abs()).round() / 10.0)) } else { format!("{} turns", crate::gears::plain((10.0 * s.abs()).round() / 10.0)) };
+                Some(format!("{} goes about {much} {way}", self.pieces[d].name))
+            }).collect();
+            if !shares.is_empty() {
+                t += &format!(" For each full turn, {}.", shares.join("; "));
+            }
         }
         t
     }

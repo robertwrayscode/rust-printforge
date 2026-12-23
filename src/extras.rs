@@ -83,6 +83,7 @@ pub const EXTRAS: &[Extra] = &[
     Extra { key: "link_bar", name: "Link bar", category: "Moving parts", params: &[num("hole spacing (mm)", 12.0, 150.0, 40.0), int("holes", 2.0, 5.0, 2.0), num("pin (mm)", 3.0, 8.0, 5.0)], text: None, help: "A flat bar with holes that turn freely on the kit's pins. Two holes make a connecting rod; three or more make a lever or a leg (pivot on one hole, push on another)." },
     Extra { key: "pivot_peg", name: "Pivot peg", category: "Moving parts", params: &[num("pin (mm)", 3.0, 8.0, 5.0), num("holds thickness (mm)", 3.0, 20.0, 6.0)], text: None, help: "A pin on a flat foot. Stand it on your body part where something should turn and Group the two. 6 mm holds a Crank wheel, 4 mm holds a Link bar. A Push cap on the tip keeps the part on." },
     Extra { key: "push_cap", name: "Push cap", category: "Moving parts", params: &[num("pin (mm)", 3.0, 8.0, 5.0)], text: None, help: "Pushes onto the narrow tip of a Pivot peg or a Crank wheel's pin so the part can't slide off. Add a drop of glue if it's loose." },
+    Extra { key: "step_gear", name: "Step gear", category: "Moving parts", params: &[int("teeth", 12.0, 80.0, 45.0), int("small gear on top: teeth (0 = none)", 0.0, 40.0, 15.0), num("tooth size", 1.0, 3.0, 1.5), num("pin (mm)", 3.0, 8.0, 5.0), num("thickness (mm)", 4.0, 20.0, 6.0), num("small gear height (mm)", 4.0, 20.0, 7.0), choice("arrow", &["None", "Arrow"], 0.0), colour("arrow colour", 0.0), num("turn small gear (°)", -30.0, 30.0, 0.0)], text: None, help: "A gear that turns on a Pivot peg, with a smaller gear on its back to drive the next one. Gears mesh when their tooth size is the same. Put the pegs (teeth + teeth) x tooth size / 2 apart, plus 0.3 mm. For a whole set with the right spacing, use File > New from template > Step-down gears, or ask the AI helper for a ratio." },
     // ---- signs
     Extra { key: "name_plate", name: "Name plate / sign", category: "Signs & labels", params: &[num("width (mm)", 60.0, 250.0, 140.0), num("height (mm)", 25.0, 90.0, 45.0), colour("text colour", 1.0), choice("mounting", &["None", "Two screws"], 1.0)], text: Some("Robert Wray"), help: "Raised border and text in a second colour." },
     Extra { key: "bin_label", name: "Clip-on bin label", category: "Signs & labels", params: &[num("width (mm)", 20.0, 80.0, 38.0), num("wall (mm)", 0.8, 3.0, 1.2), colour("text colour", 1.0)], text: Some("SCREWS"), help: "Clips over a bin or box wall: set 'wall' to the wall thickness. Prints standing up, as shown." },
@@ -134,6 +135,7 @@ pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
         "link_bar" => link_bar(v[0], v[1] as usize, v[2]),
         "pivot_peg" => pivot_peg(v[0], v[1]),
         "push_cap" => push_cap(v[0]),
+        "step_gear" => step_gear(&v),
         "name_plate" => name_plate(v[0], v[1], v[2] as u8, v[3] > 0.5, text),
         "bin_label" => bin_label(v[0], v[1], v[2] as u8, text),
         "braille" => braille(text, v[0] as u8),
@@ -1141,6 +1143,59 @@ fn gyroscope(d: f64, rings: usize) -> Mesh {
         bodies[i + 1] = cut(bodies[i + 1].clone(), sockets);
     }
     moved(union(bodies), DVec3::new(0.0, 0.0, hz))
+}
+
+/// A spur gear, with a smaller one on its back if asked for, turning about the origin.
+fn step_gear(v: &[f64]) -> Mesh {
+    let (teeth, small, m, pin, t, step, arrow, col, turn) = (v[0], v[1], v[2], v[3], v[4], v[5], v[6] > 0.5, v[7] as u8, v[8]);
+    let teeth_of = |n: f64, turn: f64| -> Vec<DVec2> {
+        let r = DVec2::from_angle(turn.to_radians());
+        crate::parts::gear_outline(n as u32, 20.0).into_iter().map(|p| r.rotate(p * m * (n + 2.0))).collect()
+    };
+    let root = |n: f64| m * (n / 2.0 - 1.25);
+    let hub = pin / 2.0 + 2.5; // as wide as the cap that sits on it
+    let mut solids = vec![prism2d(teeth_of(teeth, 0.0), 0.0, t)];
+    let mut holes = vec![cyl_z(0.0, 0.0, pin / 2.0 + crate::parts::pip_gap(), -1.0, t + step + 2.0, 48)];
+    if small >= 12.0 {
+        // never wider than the gear it stands on, so it prints without support
+        solids.push(prism2d(teeth_of(small.min(teeth - 3.0).max(8.0), turn), t - 0.01, t + step));
+    }
+    if arrow {
+        // raised arrow on the top face, from beside the cap to just inside the teeth
+        let (a, b) = (hub + 0.8, root(teeth) - 0.6);
+        let len = b - a;
+        if len > 1.5 {
+            let head = len.min(12.0);
+            let w = (head * 0.6).min(6.0);
+            let mut pts = vec![DVec2::new(b, 0.0), DVec2::new(b - head, w)];
+            if len > head + 1.0 {
+                pts.extend([DVec2::new(b - head, w * 0.35), DVec2::new(a, w * 0.35), DVec2::new(a, -w * 0.35), DVec2::new(b - head, -w * 0.35)]);
+            }
+            pts.push(DVec2::new(b - head, -w));
+            solids.push(coloured(prism2d(pts, t - 0.01, t + 0.8), col));
+        }
+    } else {
+        // lighten a big plain gear with round windows between the hub and the rim
+        let inner = if small >= 12.0 { m * (small.min(teeth - 3.0) / 2.0 + 1.0) } else { hub } + 2.0;
+        let outer = root(teeth) - 3.5;
+        let r = (outer - inner) / 2.0;
+        if r > 3.0 {
+            let mid = (outer + inner) / 2.0;
+            // as many as fit with 4 mm spokes
+            let n = (PI / ((r + 2.0) / mid).min(1.0).asin()).floor().clamp(3.0, 9.0);
+            for k in 0..n as usize {
+                let c = DVec2::from_angle(TAU * k as f64 / n) * mid;
+                holes.push(cyl_z(c.x, c.y, r, -1.0, t + 1.0, 40));
+            }
+        }
+    }
+    cut(union(solids), holes)
+}
+
+/// Parts are placed by the middle of their outline, which isn't quite a gear's axle when the
+/// number of teeth is odd: this is where that middle is, measured from the axle.
+pub fn step_gear_middle(p: &[f64]) -> DVec2 {
+    step_gear(&values("step_gear", p)).bounds().center().truncate()
 }
 
 // ------------------------------------------------------------------ signs

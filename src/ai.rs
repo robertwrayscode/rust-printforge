@@ -215,7 +215,12 @@ Moving mechanisms:
   {{"op":"mechanism","id":"t1","kind":"push_toy","look":"unicorn","rear":"wing","colors":{{"body":0,"wheel":1,"rod":0,"leg":3,"wing":2,"mane":3,"horn":4}}}}
   "mane" colours the mane and the tail; "horn" colours the horn and the hooves. Its wheels can be 44 to 52 mm; leave out "wheel" and "throw" unless the user asks for a size, and leave out "pos" (it fills most of the plate). Never add your own head, horn, mane, tail, legs or wings to it: they are already there.
   Any other horse, dog, dragon or bird "that walks" or "that flaps" is the plain toy: use "rear":"wing" when it has wings. You cannot sculpt those animals' shapes; say so briefly in "say" and offer to add simple decorations (a head, a tail) grouped onto the body halves afterwards.
-- Never add "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
+- For GEARS (a step-down or reduction gear set, a gearbox, "make it turn slower", a clock's hand gears, a speed-up gear set) use:
+  {{"op":"mechanism","id":"g1","kind":"gears","ratio":12,"colors":{{"base":5,"first":2,"middle":3,"last":4,"arrow":0}}}}
+  ratio = how many turns of the first gear make one turn of the last (1 to 100). RoboForge picks the tooth counts, spaces the posts and stacks the gears. The first gear is tall, to twist with the fingers; the last has an arrow so turns can be counted. Common ones: 12 = a clock's minute hand to its hour hand; 60 = seconds to minutes.
+  Optional: "tooth" = tooth size, 1 to 3 (bigger is chunkier; 1.5 is normal). Leave out "pos": gears can fill most of the plate. Its parts are "g1.base", "g1.first", "g1.last", and "g1.gear2", "g1.gear3" for those between.
+  RoboForge can't make a clock that runs by itself yet (that needs a weight or spring and a ticking part). If asked for a clock, say so plainly and offer the 12 to 1 hand gears.
+- Never add "Step gear", "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
 - When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit > Arrange all on plate.
 
@@ -280,6 +285,20 @@ fn colour(v: &Value, fils: &[Filament]) -> Option<u8> {
     let rgb = crate::materials::parse_hex(s).or_else(|| named_rgb(s))?;
     let d = |c: [u8; 3]| (0..3).map(|k| (c[k] as f64 - rgb[k] as f64).powi(2)).sum::<f64>();
     (0..fils.len()).min_by(|&a, &b| d(fils[a].color).total_cmp(&d(fils[b].color))).map(|i| i as u8)
+}
+
+/// A gear ratio: 12, "12", "12:1", "12 to 1" or "1:12".
+fn ratio(v: &Value) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        return Some(n);
+    }
+    let s = v.as_str()?.to_ascii_lowercase().replace("to", ":").replace('/', ":");
+    let n: Vec<f64> = s.split(':').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
+    match n[..] {
+        [a] => Some(a),
+        [a, b] if b != 0.0 => Some(a / b),
+        _ => None,
+    }
 }
 
 fn named_rgb(s: &str) -> Option<[u8; 3]> {
@@ -507,6 +526,47 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                     Err(e) => problems.push(format!("the toy: {e}")),
                 }
             }
+            "mechanism" if a["kind"].as_str().unwrap_or("").to_ascii_lowercase().contains("gear") => {
+                let mut spec = crate::gears::GearTrain::default();
+                if !a["ratio"].is_null() {
+                    let Some(r) = ratio(&a["ratio"]) else {
+                        problems.push("the gears: the ratio must be a number, like 12".into());
+                        continue;
+                    };
+                    spec.ratio = r;
+                }
+                let num = |k: &str, d: f64| a[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
+                spec.tooth = num("tooth", spec.tooth);
+                spec.pin = num("pin", spec.pin);
+                if let Some(p) = a["pos"].as_array().filter(|p| p.len() >= 2) {
+                    if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+                        spec.at = glam::DVec2::new(x, y);
+                    }
+                }
+                for (k, key) in ["base", "first", "middle", "last", "arrow", "caps"].iter().enumerate() {
+                    if let Some(c) = colour(&a["colors"][*key], &doc.filaments) {
+                        spec.colors[k] = c;
+                    }
+                }
+                match spec.build(doc, cache) {
+                    Ok(b) => {
+                        if let Some(k) = a["id"].as_str() {
+                            ids.insert(format!("{k}.base"), b.base);
+                            for (i, g) in b.gears.iter().enumerate() {
+                                let part = if i == 0 { "first".to_string() } else if i + 1 == b.gears.len() { "last".into() } else { format!("gear{}", i + 1) };
+                                ids.insert(format!("{k}.{part}"), *g);
+                            }
+                        }
+                        changed.push(b.base);
+                        changed.extend(&b.gears);
+                        changed.extend(&b.caps);
+                        notes.extend(b.notes);
+                        notes.push("To print: open Try it and click \"Lay the parts flat to print\". Then put each gear on its pin, lowest first, and push a cap on top.".into());
+                        mechanisms += 1;
+                    }
+                    Err(e) => problems.push(format!("the gears: {e}")),
+                }
+            }
             "mechanism" => {
                 use crate::mechanism::{CrankLever, Lever};
                 let mut spec = CrankLever::default();
@@ -618,7 +678,7 @@ mod tests {
         assert!(r.problems.iter().any(|p| p.contains("throw")), "{:?}", r.problems);
         assert_eq!(doc.objects.len(), before);
         let p = system_prompt(&doc, &[]);
-        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
+        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Step gear\", \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
         // a push toy with wings, asked for the way the prompt describes
         let mut doc = Document::default();
         let r = apply(&json!({"say":"A winged pony.","actions":[{"op":"mechanism","id":"t1","kind":"push_toy","rear":"wing","colors":{"body":"white","leg":"red"}},{"op":"modify","target":"t1.body_left","name":"Pony (left half)"}]}), &mut doc, &mut cache);
@@ -629,6 +689,28 @@ mod tests {
         assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wheel")).count(), 4);
         assert!(r.notes.iter().any(|n| n.contains("wings flap")), "{:?}", r.notes);
         assert!(!doc.objects.iter().any(|o| o.name.contains("Unicorn")), "a plain toy stays plain");
+    }
+
+    #[test]
+    fn plan_builds_step_down_gears() {
+        let p = system_prompt(&Document::default(), &[]);
+        let line = p.lines().find(|l| l.contains("\"kind\":\"gears\"")).expect("the AI is told about gears");
+        let shown: Value = serde_json::from_str(line.trim()).expect("the example is good JSON");
+        let (mut doc, mut cache) = (Document::default(), crate::scene::MeshCache::default());
+        let r = apply(&json!({"say":"Clock hand gears.","actions":[shown, {"op":"modify","target":"g1.last","name":"Hour gear"}]}), &mut doc, &mut cache);
+        assert!(r.problems.is_empty() && r.mechanisms == 1, "{:?}", r.problems);
+        assert!(doc.objects.iter().any(|o| o.name == "Hour gear"));
+        assert!(r.notes.iter().any(|n| n.contains("Twist the first gear 12 times")), "{:?}", r.notes);
+        assert!(crate::gears::has_gears(&doc));
+        // however a model writes the ratio
+        for (v, want) in [(json!("60:1"), 60.0), (json!("5 to 1"), 5.0), (json!("7.5"), 7.5), (json!("1:4"), 0.25), (json!(3), 3.0)] {
+            assert_eq!(ratio(&v), Some(want));
+        }
+        assert_eq!(ratio(&json!("lots")), None);
+        // too much is refused, with a reason and nothing left behind
+        let mut doc = Document::default();
+        let r = apply(&json!({"actions":[{"op":"mechanism","kind":"gear_train","ratio":100000}]}), &mut doc, &mut cache);
+        assert!(doc.objects.is_empty() && r.problems.iter().any(|p| p.contains("too big a step")), "{:?}", r.problems);
     }
 
     #[test]

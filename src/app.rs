@@ -3843,10 +3843,10 @@ impl App {
                             msg.push_str(&format!("\n(Skipped: {})", r.problems.join("; ")));
                         }
                         msg.push_str("\nNot right? Ctrl+Z undoes it, or tell me what to change.");
-                        // anything with a crank in it gets tried, whether the helper just
+                        // anything with a crank or gears in it gets tried, whether the helper just
                         // built it or just changed something near it
                         let has_crank = self.doc.objects.iter().any(|o| matches!(&o.kind, Kind::Shape(crate::shapes::Shape::Extra { key, .. }) if key == "crank_wheel"));
-                        if r.mechanisms > 0 || has_crank {
+                        if r.mechanisms > 0 || has_crank || crate::gears::has_gears(&self.doc) {
                             self.ai_try(ctx);
                         }
                         self.ai.shown.push((false, msg));
