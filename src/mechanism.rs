@@ -354,6 +354,15 @@ pub enum Rear {
     Wing,
 }
 
+/// What the body is shaped like.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// a plain rectangular plate
+    Plain,
+    /// a horse's side view with a horn, ears, a mane and a tail; its wings have feathers
+    Unicorn,
+}
+
 /// A toy that stands on four wheels and is pushed along. It is made as two flat halves, a
 /// left side and a right side, each with a front and a back wheel on its outer face. As a
 /// wheel rolls, its crank pin works a leg (or a wing) through a rod. The halves print flat,
@@ -366,14 +375,24 @@ pub struct PushToy {
     /// crank throw: how far the legs are swung
     pub throw: f64,
     pub rear: Rear,
+    pub look: Look,
     pub pin: f64,
     /// filament numbers: body, wheels, rods, legs/wings, caps, joining pegs
     pub colors: [u8; 6],
+    /// more filament numbers, for a unicorn: mane and tail, horn, eye
+    pub trim: [u8; 3],
 }
 
 impl Default for PushToy {
     fn default() -> Self {
-        PushToy { at: DVec2::ZERO, wheel: 50.0, throw: 10.0, rear: Rear::Leg, pin: 5.0, colors: [0, 1, 3, 2, 0, 5] }
+        PushToy { at: DVec2::ZERO, wheel: 50.0, throw: 10.0, rear: Rear::Leg, look: Look::Plain, pin: 5.0, colors: [0, 1, 3, 2, 0, 5], trim: [3, 4, 1] }
+    }
+}
+
+impl PushToy {
+    /// The winged unicorn.
+    pub fn unicorn() -> Self {
+        PushToy { rear: Rear::Wing, throw: 11.0, look: Look::Unicorn, colors: [0, 1, 4, 2, 0, 5], ..Default::default() }
     }
 }
 
@@ -398,6 +417,121 @@ pub struct BuiltToy {
 const HALF_BODY: f64 = 5.0;
 /// How far the body's bottom edge and the feet stay off the floor.
 const FLOOR_GAP: f64 = 3.0;
+
+/// How far the mane, tail, horn and eye stand up from the body's outer face. The parts
+/// above all start higher than this (the wheels, at 2.3 mm above the face, are the lowest).
+const RAISED: f64 = 1.0;
+
+/// A flat piece of the unicorn: its drawn corners, and which of them are rounded off.
+struct Flat {
+    name: &'static str,
+    pts: Vec<[f64; 2]>,
+    round: Vec<bool>,
+    /// thickness, from the plate up
+    thick: f64,
+    color: u8,
+}
+
+impl Flat {
+    /// `sharp` lists the corners to leave as they are.
+    fn new(name: &'static str, pts: Vec<[f64; 2]>, sharp: &[usize], thick: f64, color: u8) -> Flat {
+        let round = (0..pts.len()).map(|i| !sharp.contains(&i)).collect();
+        Flat { name, pts, round, thick, color }
+    }
+
+    fn outline(&self) -> Vec<DVec2> {
+        crate::sketch::outline(&self.pts, &self.round)
+    }
+
+    /// Add it to the document with its underside at `z`; `w` turns drawing points into
+    /// plate points.
+    fn put(&self, doc: &mut Document, z: f64, w: &dyn Fn(DVec2) -> DVec2) -> u64 {
+        let on_plate = |p: &[f64; 2]| w(DVec2::from(*p));
+        let edge: Vec<DVec2> = self.outline().into_iter().map(w).collect();
+        let (lo, hi) = extent(&edge);
+        let mid = (lo + hi) / 2.0;
+        let pts = self.pts.iter().map(|p| (on_plate(p) - mid).to_array()).collect();
+        let shape = Shape::Sketch { pts, round: self.round.clone(), spin: false, height: self.thick, sides: 48, wall: 0.0, floor: 0.0 };
+        put(doc, self.name, shape, Some(DVec3::new(hi.x - lo.x, hi.y - lo.y, self.thick)), DVec3::new(mid.x, mid.y, z), self.color)
+    }
+}
+
+fn extent(pts: &[DVec2]) -> (DVec2, DVec2) {
+    pts.iter().fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
+}
+
+/// Wheel sizes a unicorn can have: any smaller and there's no room for the wings to flap,
+/// any bigger and its parts don't all fit on one plate to print.
+const UNICORN_WHEELS: (f64, f64) = (44.0, 52.0);
+
+/// The unicorn's side view, facing +X: the body with its neck, head and ear first, then what
+/// goes on it. `lo` and `hi` are the corners of the plate a plain toy would have (it carries
+/// the pivots), `floor` the height of the floor. All of it lies flat from the plate up, so
+/// it prints without support, and all of it stays below the moving parts.
+fn unicorn_flats(lo: DVec2, hi: DVec2, floor: f64, wheel: f64, colors: &[u8; 6], trim: &[u8; 3]) -> Vec<Flat> {
+    // everything grows with the wheels
+    let u = wheel / 50.0;
+    // measured from the bottom of the neck (front top corner), and from the rump (back top corner)
+    let n = |x: f64, y: f64| [hi.x - 4.0 + u * x, hi.y + u * y];
+    let r = |x: f64, y: f64| [lo.x + u * x, hi.y + u * y];
+    let belly = floor + 13.0 * u;
+    let body = Flat::new(
+        "Body",
+        vec![
+            [lo.x - 1.0, belly + 4.0 * u], [lo.x + 8.0, belly - 3.0 * u], [(lo.x + hi.x) / 2.0, belly + 2.0 * u], [hi.x - 14.0, belly - 3.0 * u],
+            // chest, throat, jaw, muzzle
+            [hi.x + 4.0, belly + 6.0 * u], [hi.x + 7.0, hi.y - 14.0], n(6.0, 8.0), n(4.0, 19.0), n(12.0, 17.0), n(22.0, 9.0), n(29.0, 3.0), n(38.0, 4.0), n(41.0, 13.0),
+            // up the face to the forehead, the ear, and down the neck to the back
+            n(31.0, 24.0), n(22.0, 36.0), n(11.0, 43.0), n(8.0, 55.0), n(1.0, 50.0), n(-2.0, 40.0), n(-13.0, 33.0), n(-21.0, 14.0), n(-33.0, 2.0),
+            [(lo.x + hi.x) / 2.0 - 6.0, hi.y], [lo.x + 14.0, hi.y + 1.5], [lo.x - 3.0, hi.y + 1.0], [lo.x - 4.0, hi.y - 14.0],
+        ],
+        &[],
+        HALF_BODY,
+        colors[0],
+    );
+    let raised = HALF_BODY + RAISED;
+    let tail = Flat::new(
+        "Tail",
+        vec![
+            r(9.0, -3.0), r(-3.0, 4.0), r(-16.0, 6.0), r(-28.0, -3.0), r(-33.0, -19.0), r(-31.0, -34.0), r(-38.0, -44.0), r(-46.0, -50.0),
+            r(-34.0, -54.0), r(-22.0, -47.0), r(-17.0, -34.0), r(-19.0, -20.0), r(-13.0, -10.0), r(-4.0, -9.0), r(8.0, -13.0),
+        ],
+        &[],
+        raised,
+        trim[0],
+    );
+    let mane = Flat::new(
+        "Mane",
+        vec![
+            n(13.0, 38.0), n(3.0, 45.0), n(-7.0, 48.0), n(-13.0, 43.0), n(-13.0, 37.0), n(-22.0, 36.0), n(-26.0, 30.0), n(-22.0, 25.0), n(-30.0, 23.0), n(-34.0, 16.0),
+            n(-29.0, 11.0), n(-37.0, 10.0), n(-41.0, 2.0), n(-33.0, -1.5), n(-23.0, -1.0), n(-16.0, 9.0), n(-9.0, 21.0), n(-1.0, 32.0), n(6.0, 34.0),
+        ],
+        &[],
+        raised,
+        trim[0],
+    );
+    // short, wide and blunt: about 5 mm across at the tip, and 12 mm thick once glued
+    let horn = Flat::new("Horn", vec![n(11.0, 37.5), n(21.5, 30.5), n(40.5, 58.0), n(39.0, 66.5), n(31.0, 64.5)], &[0, 1], raised, trim[1]);
+    let eye: Vec<[f64; 2]> = (0..8).map(|i| DVec2::from_angle(i as f64 * std::f64::consts::FRAC_PI_4) * 2.9).map(|p| n(p.x + 17.0, p.y + 25.0)).collect();
+    let eye = Flat::new("Eye", eye, &[], raised, trim[2]);
+    vec![body, tail, mane, horn, eye]
+}
+
+/// The feathers of a wing, drawn with the pivot at the origin and the wing along +X, the
+/// feathers' tips to the +Y side. It starts far enough out to leave the pivot's hole open.
+fn feathers(scale: f64, color: u8) -> Flat {
+    let p = |x: f64, y: f64| [7.0 + scale * x, scale * y];
+    Flat::new(
+        "Feathers",
+        vec![
+            [7.0, -5.0], p(14.0, -9.0), p(34.0, -9.0), p(50.0, -1.0), p(52.0, 7.0), p(43.0, 6.0), p(46.0, 15.0), p(41.0, 19.0), p(33.0, 13.0), p(34.0, 22.0), p(28.0, 26.0),
+            p(21.0, 18.0), p(20.0, 26.0), p(13.0, 28.0), p(8.0, 16.0), [7.0, 5.0],
+        ],
+        &[0, 15],
+        LINK_T,
+        color,
+    )
+}
 
 /// One wheel's linkage worked out with the wheel's centre at the origin, +X forward, +Y up.
 struct Limb {
@@ -488,12 +622,42 @@ impl PushToy {
         }
     }
 
+    /// The biggest feathers that clear the crank pin beside the wing and the front leg (its
+    /// post and its bar, wherever they have got to) all the way round. `gap_x` is how far
+    /// forward the front leg's nearest point is, from the back wheel's centre.
+    fn fit_feathers(&self, l: &Limb, a: f64, gap_x: f64) -> Option<Flat> {
+        let cap = self.pin / 2.0 + 2.5;
+        let u = self.wheel / 50.0;
+        (0..=10).map(|i| u * (1.0 - 0.05 * i as f64)).map(|scale| feathers(scale, self.colors[3])).find(|f| {
+            let edge = f.outline();
+            (0..72).all(|step| {
+                let p = DVec2::from_angle((step as f64 * 5.0).to_radians()) * a;
+                let Some(r) = joint(p, l.o2, l.rod, l.lever, l.side) else { return false };
+                let d = (l.o2 - r).normalize();
+                let at: Vec<DVec2> = edge.iter().map(|e| l.o2 + d.rotate(*e)).collect();
+                (0..at.len()).all(|i| seg_dist(p, at[i], at[(i + 1) % at.len()]) > cap + 1.0 && at[i].x < gap_x - 2.0)
+            })
+        })
+    }
+
     /// Add the toy to the document: both halves lying flat, outer faces up, put together.
     pub fn build(&self, doc: &mut Document, cache: &mut MeshCache) -> Result<BuiltToy, String> {
         let mut s = self.clone();
         let mut notes = vec![];
         s.pin = s.pin.clamp(4.0, 6.0);
         s.wheel = s.wheel.clamp(40.0, 80.0);
+        if s.look == Look::Unicorn {
+            let (small, big) = UNICORN_WHEELS;
+            s.wheel = s.wheel.clamp(small, big);
+            if (s.wheel - self.wheel).abs() > 0.05 {
+                notes.push(format!("wheels set to {:.0} mm: a unicorn's can be {small:.0} to {big:.0} mm, so its wings have room to flap and its parts fit on one plate", s.wheel));
+            }
+            s.pin = s.pin.min(5.0);
+            // the crank pin's boss goes round beside the cap on the axle: keep half a
+            // millimetre between them. Much further out and the wings don't fit.
+            let least = s.pin + 5.5;
+            s.throw = s.throw.clamp(least, (0.22 * s.wheel).max(least));
+        }
         let a = crank_throw(s.wheel, s.throw, s.pin).min(0.3 * s.wheel);
         let a = crank_throw(s.wheel, a, s.pin);
         if (a - self.throw).abs() > 0.05 {
@@ -532,6 +696,17 @@ impl PushToy {
         if dowels.len() < 2 {
             dowels = vec![DVec2::new(lo.x + 8.0, lo.y + 6.0), DVec2::new(hi.x - 8.0, lo.y + 6.0)];
         }
+        let flats = match s.look {
+            Look::Plain => vec![],
+            Look::Unicorn => unicorn_flats(lo, hi, -s.wheel / 2.0, s.wheel, &s.colors, &s.trim),
+        };
+        let wing = match (s.look, s.rear) {
+            (Look::Unicorn, Rear::Wing) => {
+                let gap_x = wheelbase + front.reach.iter().map(|p| p.x).fold(f64::MAX, f64::min) - half_w;
+                Some(s.fit_feathers(&back, a, gap_x).ok_or("couldn't fit feathered wings: try bigger wheels or a smaller throw")?)
+            }
+            _ => None,
+        };
         // everything that sticks out past the plate, for laying the two halves side by side
         let mut all_lo = lo;
         let mut all_hi = hi;
@@ -543,6 +718,23 @@ impl PushToy {
             }
             all_lo = all_lo.min(DVec2::new(wx - s.wheel / 2.0, -s.wheel / 2.0));
             all_hi = all_hi.max(DVec2::new(wx + s.wheel / 2.0, s.wheel / 2.0));
+        }
+        for f in &flats {
+            let (l, h) = extent(&f.outline());
+            all_lo = all_lo.min(l);
+            all_hi = all_hi.max(h);
+        }
+        if let Some(f) = &wing {
+            let edge = f.outline();
+            for step in 0..72 {
+                let p = DVec2::from_angle((step as f64 * 5.0).to_radians()) * a;
+                if let Some(r) = joint(p, back.o2, back.rod, back.lever, back.side) {
+                    let d = (back.o2 - r).normalize();
+                    let (l, h) = extent(&edge.iter().map(|e| back.o2 + d.rotate(*e) - DVec2::new(wheelbase, 0.0)).collect::<Vec<_>>());
+                    all_lo = all_lo.min(l);
+                    all_hi = all_hi.max(h);
+                }
+            }
         }
         let span = all_hi - all_lo;
         if span.x > 280.0 || span.y * 2.0 + 10.0 > 300.0 {
@@ -560,8 +752,11 @@ impl PushToy {
                 let q = p - centre;
                 off + if mirror { DVec2::new(-q.x, q.y) } else { q }
             };
-            let body = put(doc, "Body", Shape::Box { radius: 0.0, steps: 1 }, Some(DVec3::new(size.x, size.y, HALF_BODY)), { let m = w(mid); DVec3::new(m.x, m.y, 0.0) }, s.colors[0]);
-            let mut parts = vec![body];
+            let mut parts: Vec<u64> = if flats.is_empty() {
+                vec![put(doc, "Body", Shape::Box { radius: 0.0, steps: 1 }, Some(DVec3::new(size.x, size.y, HALF_BODY)), { let m = w(mid); DVec3::new(m.x, m.y, 0.0) }, s.colors[0])]
+            } else {
+                flats.iter().map(|f| f.put(doc, 0.0, &w)).collect()
+            };
             for d in &dowels {
                 let p = w(*d);
                 let id = put(doc, "Dowel hole", Shape::Cylinder { sides: 32, bevel: 0.0 }, Some(DVec3::new(s.pin + 0.3, s.pin + 0.3, HALF_BODY + 2.0)), DVec3::new(p.x, p.y, -1.0), s.colors[0]);
@@ -594,7 +789,16 @@ impl PushToy {
                     names: [format!("{what} wheel ({label})"), format!("{what} rod ({label})"), format!("{what} {style_name} ({label})")],
                     colors: s.colors,
                 };
-                let placed = link.place(doc, &h);
+                let mut placed = link.place(doc, &h);
+                if let Some(f) = wing.as_ref().filter(|_| k == 1) {
+                    // the feathers follow the wing's bar out from the pivot
+                    let d = (l.o2 - r_local).normalize();
+                    let id = f.put(doc, h.lever, &|p| w(set(l, flip, wx, l.o2 + d.rotate(p))));
+                    placed.lever = doc.group(&[placed.lever, id], cache).ok_or("couldn't join a wing and its feathers")?;
+                    if let Some(o) = doc.find_mut(placed.lever) {
+                        o.name = format!("{what} {style_name} ({label})");
+                    }
+                }
                 parts.extend(&placed.fixed);
                 out.wheels.push(placed.wheel);
                 out.rods.push(placed.rod);
@@ -603,7 +807,7 @@ impl PushToy {
             }
             let id = doc.group(&parts, cache).ok_or("couldn't join a body half and its pegs")?;
             if let Some(o) = doc.find_mut(id) {
-                o.name = format!("Body ({label} half)");
+                o.name = format!("{} ({label} half)", if s.look == Look::Unicorn { "Unicorn" } else { "Body" });
             }
             out.bodies[n] = id;
         }
@@ -633,21 +837,83 @@ pub fn lay_flat(doc: &mut Document, cache: &mut MeshCache) {
     }
     // tallest footprints first, filled in rows from the front-left corner
     items.sort_by(|a, b| b.1.size().y.total_cmp(&a.1.size().y));
-    let (left, right, gap) = (-140.0, 140.0, 5.0);
-    let (mut x, mut y, mut row) = (left, -150.0, 0.0f64);
-    for (id, b) in items {
-        let size = b.size();
+    let sizes: Vec<DVec2> = items.iter().map(|(_, b)| b.size().truncate()).collect();
+    let (left, right, front, gap) = (-140.0, 140.0, -150.0, 5.0);
+    let (mut x, mut y, mut row) = (left, front, 0.0f64);
+    let mut spots = vec![];
+    for size in &sizes {
         if x + size.x > right && x > left {
             x = left;
             y += row + gap;
             row = 0.0;
         }
-        if let Some(o) = doc.find_mut(id) {
-            o.pos += DVec3::new(x - b.min.x, y - b.min.y, -b.min.z);
-        }
+        spots.push(DVec2::new(x, y));
         x += size.x + gap;
         row = row.max(size.y);
     }
+    // big parts can leave long rows half empty and push the last ones off the back of the
+    // plate: then fill the gaps instead
+    if y + row > 155.0 && items.len() <= 80 {
+        // small parts are turned to take up the least room, long side across
+        let mut turned = vec![];
+        for (id, b) in &items {
+            let Some(mut o) = doc.find(*id).cloned() else { continue };
+            let mut best = (o.rot.z, *b);
+            if b.size().truncate().max_element() < 110.0 {
+                let start = o.rot.z;
+                for step in 1..36 {
+                    o.rot.z = start + 5.0 * step as f64;
+                    let t = cache.world_mesh(&o).bounds();
+                    let (s, now) = (t.size(), best.1.size());
+                    let (area, best_area) = (s.x * s.y, now.x * now.y);
+                    if area < best_area * 0.98 || (area < best_area * 1.001 && s.x > now.x + 0.1) {
+                        best = (o.rot.z, t);
+                    }
+                }
+            }
+            turned.push((*id, best.0, best.1));
+        }
+        turned.sort_by(|a, b| b.2.size().y.total_cmp(&a.2.size().y));
+        let sizes: Vec<DVec2> = turned.iter().map(|t| t.2.size().truncate()).collect();
+        if let Some(better) = fill_gaps(&sizes, DVec2::new(-146.0, -156.0), DVec2::new(146.0, 156.0), gap) {
+            spots = better;
+            items = turned.iter().map(|t| (t.0, t.2)).collect();
+            for (id, z, _) in turned {
+                if let Some(o) = doc.find_mut(id) {
+                    o.rot.z = z;
+                }
+            }
+        }
+    }
+    for ((id, b), at) in items.into_iter().zip(spots) {
+        if let Some(o) = doc.find_mut(id) {
+            o.pos += DVec3::new(at.x - b.min.x, at.y - b.min.y, -b.min.z);
+        }
+    }
+}
+
+/// Put each rectangle in the frontmost free spot it fits (its front-left corner is returned),
+/// or None if they don't all fit between `lo` and `hi`.
+fn fill_gaps(sizes: &[DVec2], lo: DVec2, hi: DVec2, gap: f64) -> Option<Vec<DVec2>> {
+    let mut placed: Vec<(DVec2, DVec2)> = vec![];
+    for size in sizes {
+        // a part sits against the edge of the plate or against another part
+        let mut xs = vec![lo.x];
+        let mut ys = vec![lo.y];
+        for (at, s) in &placed {
+            xs.push(at.x + s.x + gap);
+            ys.push(at.y + s.y + gap);
+        }
+        xs.sort_by(f64::total_cmp);
+        ys.sort_by(f64::total_cmp);
+        let free = |p: DVec2| {
+            (p + *size).cmple(hi + 1e-6).all()
+                && placed.iter().all(|(at, s)| p.x + size.x + gap <= at.x + 1e-6 || at.x + s.x + gap <= p.x + 1e-6 || p.y + size.y + gap <= at.y + 1e-6 || at.y + s.y + gap <= p.y + 1e-6)
+        };
+        let at = ys.iter().find_map(|&y| xs.iter().map(|&x| DVec2::new(x, y)).find(|p| free(*p)))?;
+        placed.push((at, *size));
+    }
+    Some(placed.into_iter().map(|p| p.0).collect())
 }
 
 #[cfg(test)]
@@ -732,10 +998,174 @@ mod tests {
     }
 
     #[test]
+    fn winged_unicorn_works() {
+        let b = toy_works(PushToy::unicorn());
+        assert!(b.wing_swing.unwrap() > 12.0);
+    }
+
+    #[test]
+    fn smaller_unicorn_works() {
+        toy_works(PushToy { wheel: 40.0, throw: 11.0, ..PushToy::unicorn() });
+    }
+
+    #[test]
+    fn bigger_unicorn_works() {
+        toy_works(PushToy { wheel: 80.0, throw: 20.0, ..PushToy::unicorn() });
+    }
+
+    /// Unicorns from the smallest to the biggest, however odd the sizes asked for.
+    fn unicorns() -> Vec<(PushToy, Document, MeshCache, BuiltToy)> {
+        let mut out = vec![];
+        for (wheel, throw, pin) in [(50.0, 11.0, 5.0), (30.0, 3.0, 5.0), (44.0, 20.0, 4.0), (47.0, 11.0, 6.0), (90.0, 25.0, 5.0), (52.0, 8.0, 4.0)] {
+            let spec = PushToy { wheel, throw, pin, ..PushToy::unicorn() };
+            let (mut doc, mut cache) = (Document::default(), MeshCache::default());
+            let b = spec.build(&mut doc, &mut cache).unwrap_or_else(|e| panic!("{spec:?}: {e}"));
+            assert_eq!(b.notes.iter().any(|n| n.contains("wheels set to")), !(44.0..=52.0).contains(&wheel), "{:?}", b.notes);
+            out.push((spec, doc, cache, b));
+        }
+        out
+    }
+
+    fn children(doc: &Document, id: u64) -> (DVec3, Vec<Object>) {
+        let o = doc.find(id).unwrap();
+        let Kind::Group { children, .. } = &o.kind else { panic!("{} is a group", o.name) };
+        (o.pos, children.clone())
+    }
+
+    #[test]
+    fn unicorn_body_carries_every_peg_and_stays_below_the_moving_parts() {
+        for (spec, doc, mut cache, b) in unicorns() {
+            for id in b.bodies {
+                let (_, parts) = children(&doc, id);
+                for n in ["Body", "Tail", "Mane", "Horn", "Eye"] {
+                    assert_eq!(parts.iter().filter(|o| o.name == n).count(), 1, "{spec:?}: {n}");
+                }
+                let body = cache.world_mesh(parts.iter().find(|o| o.name == "Body").unwrap());
+                let mut held = 0;
+                for o in parts.iter().filter(|o| ["Post", "Pivot peg", "Dowel hole"].contains(&o.name.as_str())) {
+                    let r = o.size.x / 2.0 + 1.0;
+                    for k in 0..16 {
+                        let q = o.pos.truncate() + DVec2::from_angle(k as f64 * std::f64::consts::PI / 8.0) * r;
+                        assert!(crate::check::point_inside(&body, DVec3::new(q.x, q.y, parts[0].pos.z + 2.0)), "{spec:?}: {} hangs over the edge of the body", o.name);
+                    }
+                    held += 1;
+                }
+                assert_eq!(held, 8, "two wheel pegs, two posts with their pegs, two dowel holes");
+                // everything moves flat, at its own height, so clear at one moment is clear always
+                let top = parts.iter().filter(|o| ["Body", "Tail", "Mane", "Horn", "Eye"].contains(&o.name.as_str())).map(|o| o.pos.z + o.size.z).fold(0.0, f64::max) - parts[0].pos.z; // the body lies on the plate
+                assert_eq!(parts[0].name, "Body");
+                for m in b.wheels.iter().chain(&b.rods).chain(&b.levers) {
+                    let o = doc.find(*m).unwrap();
+                    let low = cache.world_mesh(o).bounds().min.z;
+                    assert!(low - top > 1.0, "{spec:?}: {} is only {:.2} mm above the unicorn", o.name, low - top);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unicorn_wings_and_front_legs_never_meet() {
+        let (mut doc, mut cache) = (Document::default(), MeshCache::default());
+        PushToy::unicorn().build(&mut doc, &mut cache).unwrap();
+        let mut input = Input::from_doc(&doc, &mut cache, &[]);
+        (input.stuck_gap, input.tight_gap) = (0.2, 0.3);
+        let r = run(input, &Progress::default());
+        // how far forwards a part gets, over the whole turn of the wheel that drives it
+        let reach = |wheel: &str, part: &str, sign: f64| {
+            let at = |n: &str| r.pieces.iter().position(|p| p.name == n).unwrap();
+            let (w, p) = (at(wheel), at(part));
+            let m = r.motions.iter().find(|m| m.piece == w).unwrap();
+            assert!(m.full && m.frames.len() > 20);
+            m.frames.iter().filter_map(|f| f.poses.iter().find(|q| q.0 == p)).flat_map(|q| r.pieces[p].mesh.verts.iter().map(move |v| sign * q.1.transform_point3(*v).x)).fold(f64::MIN, f64::max)
+        };
+        for (side, fwd) in [("left", 1.0), ("right", -1.0)] {
+            let wing = reach(&format!("Back wheel ({side})"), &format!("Back wing ({side})"), fwd);
+            for part in ["leg", "rod"] {
+                let front = -reach(&format!("Front wheel ({side})"), &format!("Front {part} ({side})"), -fwd);
+                assert!(front - wing > 1.5, "{side}: the wing gets to {wing:.1}, the front {part} to {front:.1}");
+            }
+        }
+    }
+
+    #[test]
+    fn unicorn_halves_are_mirror_images_and_print_without_support() {
+        for (spec, doc, mut cache, b) in unicorns() {
+            let m: Vec<_> = b.bodies.iter().map(|id| cache.world_mesh(doc.find(*id).unwrap())).collect();
+            let (l, r) = (m[0].bounds(), m[1].bounds());
+            assert!((l.size() - r.size()).abs().max_element() < 0.01, "{spec:?}: {:?} {:?}", l.size(), r.size());
+            assert!((m[0].volume() - m[1].volume()).abs() < 1.0);
+            let mut solid = 0;
+            for i in 0..40 {
+                for j in 0..40 {
+                    let (x, y) = ((i as f64 + 0.37) / 40.0 * l.size().x, (j as f64 + 0.41) / 40.0 * l.size().y);
+                    for z in [2.0, 5.5] {
+                        let a = crate::check::point_inside(&m[0], DVec3::new(l.min.x + x, l.min.y + y, z));
+                        let c = crate::check::point_inside(&m[1], DVec3::new(r.max.x - x, r.min.y + y, z));
+                        assert_eq!(a, c, "{spec:?}: the halves differ at {x:.1}, {y:.1}, {z}");
+                        solid += a as usize;
+                    }
+                }
+            }
+            assert!(solid > 300);
+            for m in &m {
+                assert_eq!(crate::tryit::bodies(m).len(), 1, "{spec:?}: a half is one piece");
+                // the shape itself: nothing faces down except the face on the plate
+                for t in 0..m.tris.len() {
+                    let (n, area) = m.tri_normal_area(t);
+                    let p = m.tri_points(t);
+                    if area > 1e-6 && n.z < -0.05 && p.iter().all(|q| q.z < HALF_BODY + RAISED + 0.01) {
+                        assert!(p.iter().all(|q| q.z.abs() < 1e-6), "{spec:?}: something hangs over at {:?}", p[0]);
+                    }
+                }
+            }
+            // and the whole half, pegs and all, as the Check button sees it
+            let mut one = Document::default();
+            one.objects.push(doc.find(b.bodies[0]).unwrap().clone());
+            let report = crate::check::run(&crate::demo::check_input(&one, &mut cache));
+            let bad: Vec<_> = report.issues.iter().filter(|i| i.severity == crate::check::Severity::Error || i.title.contains("overhang")).map(|i| &i.title).collect();
+            assert!(bad.is_empty(), "{spec:?}: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn unicorn_horn_is_not_fragile() {
+        for (spec, doc, _, b) in unicorns() {
+            let (_, parts) = children(&doc, b.bodies[0]);
+            let horn = parts.iter().find(|o| o.name == "Horn").unwrap();
+            let Kind::Shape(Shape::Sketch { pts, round, .. }) = &horn.kind else { panic!("the horn is a drawn shape") };
+            let edge = crate::sketch::outline(pts, round);
+            // the horn runs from the middle of its base to the point furthest from there
+            let base = (DVec2::from(pts[0]) + DVec2::from(pts[1])) / 2.0;
+            let tip = edge.iter().copied().max_by(|a, b| a.distance(base).total_cmp(&b.distance(base))).unwrap();
+            let along = (tip - base).normalize();
+            let len = tip.distance(base);
+            let width = |from_tip: f64| {
+                let mut across = vec![];
+                for i in 0..edge.len() {
+                    let (p, q) = (edge[i] - base, edge[(i + 1) % edge.len()] - base);
+                    let (a, b) = (p.dot(along) - (len - from_tip), q.dot(along) - (len - from_tip));
+                    if (a < 0.0) != (b < 0.0) {
+                        across.push(along.perp_dot(p + (q - p) * (a / (a - b))));
+                    }
+                }
+                across.iter().cloned().fold(f64::MIN, f64::max) - across.iter().cloned().fold(f64::MAX, f64::min)
+            };
+            assert!(width(1.0) >= 2.4 && width(2.5) >= 3.6 && width(len * 0.6) >= 5.0, "{spec:?}: {:.1} {:.1} {:.1}", width(1.0), width(2.5), width(len * 0.6));
+            assert!(len < 45.0 && horn.size.z >= 5.0);
+        }
+    }
+
+    #[test]
     fn laid_flat_everything_sits_on_the_plate_apart() {
+        for toy in [PushToy::default(), PushToy { rear: Rear::Wing, ..Default::default() }, PushToy { wheel: 40.0, throw: 11.0, ..PushToy::unicorn() }, PushToy::unicorn(), PushToy { wheel: 80.0, throw: 20.0, ..PushToy::unicorn() }] {
+            laid_flat(toy);
+        }
+    }
+
+    fn laid_flat(toy: PushToy) {
         let mut doc = Document::default();
         let mut cache = MeshCache::default();
-        PushToy::default().build(&mut doc, &mut cache).unwrap();
+        toy.build(&mut doc, &mut cache).unwrap();
         lay_flat(&mut doc, &mut cache);
         let boxes: Vec<(String, crate::mesh::Aabb)> = doc.objects.iter().map(|o| (o.name.clone(), cache.world_mesh(o).bounds())).collect();
         for (n, b) in &boxes {

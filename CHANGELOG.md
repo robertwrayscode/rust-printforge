@@ -2,6 +2,23 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.36.0 — 2026-12-23
+- **Winged unicorn push toy.** A new look for the push toy with wings: the body is shaped like a
+  unicorn, with a head, horn, ears, mane and tail, and the wings have feathers.
+  - **File > New from template > Push toy: winged unicorn (to try).** Plate 1 is put together
+    for Try it, plate 2 is laid flat to print.
+  - The head, horn, ears, mane and tail are built into both halves, mirrored, so the halves
+    still glue back to back. Everything prints flat without supports. The horn is short, wide
+    and blunt so it won't snap off.
+  - The new shapes stay below the wheels, rods, legs and wings, so nothing rubs as it rolls.
+  - **Ask the AI helper** for "a winged unicorn push toy". You can choose the colours of the
+    mane, horn, body, wheels and wings.
+  - Its wheels can be 44 to 52 mm across. If you ask the AI helper for another size it uses the
+    nearest one that works and tells you.
+- The other push toys are unchanged.
+- **Lay the parts flat to print** now fills the gaps between big parts when plain rows would
+  run off the back of the plate.
+
 ## 1.35.0 — 2026-12-23
 - **Push toys.** A toy that stands on four wheels and moves as you push it along.
   - **File > New from template > Push toy: four legs** and **Push toy: legs and wings.**

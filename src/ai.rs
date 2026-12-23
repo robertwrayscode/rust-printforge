@@ -211,7 +211,10 @@ Moving mechanisms:
   {{"op":"mechanism","id":"t1","kind":"push_toy","pos":[x,y],"wheel":50,"throw":10,"rear":"leg","colors":{{"body":0,"wheel":1,"rod":3,"leg":2}}}}
   It stands on four wheels. Each front wheel swings a front leg as it rolls. "rear":"leg" gives back legs too (four legs that trot); "rear":"wing" gives a flapping wing on each side instead of back legs. wheel = wheel diameter (40 to 80); throw = how far the legs and wings are swung (8 to about a quarter of the wheel).
   RoboForge makes it as two flat halves (left and right), put together, which the user glues back to back. Its body halves can be referred to as "t1.body_left" and "t1.body_right".
-  A horse, unicorn, dog, dragon or bird "that walks" or "that flaps" is this toy: use "rear":"wing" when it has wings. You cannot sculpt the animal's shape; say so briefly in "say" and offer to add simple decorations (a head, a tail, a horn) grouped onto the body halves afterwards.
+  For a UNICORN push toy (a winged unicorn, a pegasus with a horn, a unicorn on wheels) add "look":"unicorn". RoboForge then shapes both body halves like a unicorn, with a head, horn, ears, mane and tail built in, and gives it feathered wings that flap:
+  {{"op":"mechanism","id":"t1","kind":"push_toy","look":"unicorn","rear":"wing","colors":{{"body":0,"wheel":1,"rod":4,"leg":2,"mane":3,"horn":4}}}}
+  "mane" colours the mane and the tail. The legs and wings share one colour. Its wheels can be 44 to 52 mm; leave out "wheel" and "throw" unless the user asks for a size, and leave out "pos" (it fills most of the plate). Never add your own head, horn, mane, tail or wings to it: they are already there.
+  Any other horse, dog, dragon or bird "that walks" or "that flaps" is the plain toy: use "rear":"wing" when it has wings. You cannot sculpt those animals' shapes; say so briefly in "say" and offer to add simple decorations (a head, a tail) grouped onto the body halves afterwards.
 - Never add "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
 - When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit > Arrange all on plate.
@@ -447,15 +450,18 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                     }
                 }
             }
-            "mechanism" if matches!(a["kind"].as_str().unwrap_or("").to_ascii_lowercase().replace([' ', '-'], "_").as_str(), "push_toy" | "toy" | "walker" | "pull_toy") => {
-                use crate::mechanism::{PushToy, Rear};
-                let mut spec = PushToy::default();
+            "mechanism" if matches!(a["kind"].as_str().unwrap_or("").to_ascii_lowercase().replace([' ', '-'], "_").as_str(), "push_toy" | "toy" | "walker" | "pull_toy" | "unicorn" | "winged_unicorn" | "unicorn_push_toy" | "winged_unicorn_push_toy") => {
+                use crate::mechanism::{Look, PushToy, Rear};
+                let says_unicorn = |k: &str| a[k].as_str().unwrap_or("").to_ascii_lowercase().contains("unicorn");
+                let mut spec = if says_unicorn("look") || says_unicorn("kind") { PushToy::unicorn() } else { PushToy::default() };
                 let num = |k: &str, d: f64| a[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
                 spec.wheel = num("wheel", spec.wheel);
                 spec.throw = num("throw", spec.throw);
                 spec.pin = num("pin", spec.pin);
                 if a["rear"].as_str().unwrap_or("").to_ascii_lowercase().starts_with("wing") || a["wings"].as_bool() == Some(true) {
                     spec.rear = Rear::Wing;
+                } else if a["rear"].as_str().unwrap_or("").eq_ignore_ascii_case("leg") {
+                    spec.rear = Rear::Leg;
                 }
                 if let Some(p) = a["pos"].as_array().filter(|p| p.len() >= 2) {
                     if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
@@ -465,6 +471,11 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                 for (k, keys) in [["body", "base"], ["wheel", "wheels"], ["rod", "rods"], ["leg", "legs"], ["caps", "cap"], ["peg", "pegs"]].iter().enumerate() {
                     if let Some(c) = keys.iter().find_map(|key| colour(&a["colors"][*key], &doc.filaments)) {
                         spec.colors[k] = c;
+                    }
+                }
+                for (k, keys) in [["mane", "tail"], ["horn", "horn"], ["eye", "eyes"]].iter().enumerate() {
+                    if let Some(c) = keys.iter().find_map(|key| colour(&a["colors"][*key], &doc.filaments)) {
+                        spec.trim[k] = c;
                     }
                 }
                 match spec.build(doc, cache) {
@@ -482,6 +493,9 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                         let wings = b.wing_swing.map(|w| format!(" and the wings flap through about {w:.0}°")).unwrap_or_default();
                         notes.push(format!("Standing up it is about {:.0} mm long and {:.0} mm tall. The legs swing through about {:.0}°{wings}.", b.length, b.height, b.leg_swing));
                         notes.push("It is in two halves, lying flat with their outer faces up. To print: open Try it and click \"Lay the parts flat to print\". To build: push the parts onto their pins, put a rubber band round each wheel, then glue the two halves back to back on the two dowels.".into());
+                        if spec.look == Look::Unicorn {
+                            notes.push("The head, horn, ears, mane and tail are part of both halves, so they line up when you glue them.".into());
+                        }
                         mechanisms += 1;
                     }
                     Err(e) => problems.push(format!("the toy: {e}")),
@@ -608,6 +622,30 @@ mod tests {
         assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wing")).count(), 2);
         assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wheel")).count(), 4);
         assert!(r.notes.iter().any(|n| n.contains("wings flap")), "{:?}", r.notes);
+        assert!(!doc.objects.iter().any(|o| o.name.contains("Unicorn")), "a plain toy stays plain");
+    }
+
+    #[test]
+    fn plan_builds_a_winged_unicorn() {
+        let p = system_prompt(&Document::default(), &[]);
+        assert!(p.contains("\"look\":\"unicorn\""), "the AI is told about the unicorn");
+        // the very action the prompt shows, and a shorter way a model might put it
+        let line = p.lines().find(|l| l.contains("\"look\":\"unicorn\"") && l.trim().starts_with('{')).unwrap();
+        let shown: Value = serde_json::from_str(line.trim()).expect("the example is good JSON");
+        for action in [shown, json!({"op":"mechanism","id":"t1","kind":"winged unicorn","colors":{"mane":"orange","horn":"green"}})] {
+            let mut doc = Document::default();
+            let mut cache = crate::scene::MeshCache::default();
+            let r = apply(&json!({"say":"A winged unicorn.","actions":[action.clone(), {"op":"modify","target":"t1.body_left","name":"Star"}]}), &mut doc, &mut cache);
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            assert_eq!(r.mechanisms, 1);
+            let half = doc.objects.iter().find(|o| o.name == "Star").expect("the left half can be renamed");
+            let Kind::Group { children, .. } = &half.kind else { panic!("a half is a group") };
+            let color = |n: &str| children.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("no {n}")).color;
+            let want = if action["colors"]["mane"] == "orange" { (6, 6, 5) } else { (3, 3, 4) };
+            assert_eq!((color("Mane"), color("Tail"), color("Horn")), want);
+            assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wing")).count(), 2);
+            assert!(r.notes.iter().any(|n| n.contains("wings flap")) && r.notes.iter().any(|n| n.contains("horn")), "{:?}", r.notes);
+        }
     }
 
     #[test]
