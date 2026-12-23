@@ -209,7 +209,7 @@ Moving mechanisms:
   Later actions in the same answer can refer to its parts as "m1.base", "m1.wheel", "m1.rod" and "m1.lever" (to rename or recolour them).
 - Never add "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
-- When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit → Arrange all on plate.
+- When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit > Arrange all on plate.
 
 Shapes (name, category, default size, settings you may set in params):
 {shapes}

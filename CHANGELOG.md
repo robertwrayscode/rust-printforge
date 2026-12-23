@@ -2,6 +2,13 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.34.1 — 2026-12-23
+- **Try it: Play now keeps playing.** It was stopping after one step, so you had to keep
+  clicking. (The slider beside it rounds the number it shows, and Try it mistook that for
+  you moving the slider.)
+- AI helper and Feature guide: menu paths read "Edit > Arrange all on plate" instead of
+  showing an empty box where an arrow should be.
+
 ## 1.34.0 — 2026-12-23
 - **The AI helper can build things that move.** Ask for "a wheel that flaps a wing" or "a
   handle that makes an arm wave" and it adds a working crank, rod and lever on a base.

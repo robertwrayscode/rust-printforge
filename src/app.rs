@@ -3834,7 +3834,8 @@ impl App {
                 match crate::ai::extract_json(&reply) {
                     Some(plan) if plan["actions"].as_array().map(|a| !a.is_empty()).unwrap_or(false) => {
                         let r = crate::ai::apply(&plan, &mut self.doc, &mut self.cache);
-                        let mut msg = if r.say.is_empty() { "Done.".to_string() } else { r.say.clone() };
+                        // the app's font has no arrow glyphs: models like to type them
+                        let mut msg = if r.say.is_empty() { "Done.".to_string() } else { r.say.replace(['→', '➜', '➔', '⇒'], ">").replace('←', "<") };
                         for n in &r.notes {
                             msg.push_str(&format!("\n{n}"));
                         }
@@ -9666,6 +9667,28 @@ impl App {
                     ctx.request_repaint();
                     return;
                 }
+                // "play": press Play on the first moving part and let it run a while, to
+                // check it keeps going by itself (the status bar then says how far it got)
+                if v == "play" {
+                    static PASSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let n = PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(t) = self.tryit.as_mut() {
+                        if n == 0 {
+                            t.motion = Some(0);
+                            t.close = None;
+                            t.q = 0.0;
+                            t.playing = true;
+                        }
+                        if n < 40 {
+                            self.status = format!("played {n} frames: now at {:.1}, still playing: {}", t.q, t.playing);
+                            self.geometry_dirty = true;
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
+                    self.screenshot = Some((path, frame + 1));
+                    return;
+                }
                 // "<part number>,<how far along, 0 to 1>" picks a moving part and stops it there
                 let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
                 if let Some(t) = self.tryit.as_mut() {
@@ -10094,8 +10117,15 @@ impl App {
                         set_playing = Some(!playing);
                     }
                     ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(80.0);
-                    if ui.add(egui::Slider::new(&mut q, lo..=hi).suffix(unit).fixed_decimals(if m.joint.is_turn() { 0 } else { 1 })).changed() {
+                    // the slider rounds the number it shows, which counts as "changed" even
+                    // when nobody touched it: only a real drag, or typing while paused, moves the part
+                    let mut shown = q;
+                    let r = ui.add(egui::Slider::new(&mut shown, lo..=hi).suffix(unit).fixed_decimals(if m.joint.is_turn() { 0 } else { 1 }));
+                    if r.dragged() || r.drag_stopped() {
+                        q = shown;
                         set_playing = Some(false);
+                    } else if r.changed() && !playing && (shown - q).abs() >= 0.5 {
+                        q = shown;
                     }
                 });
                 let at_end = !m.full && ((q - m.hi).abs() < 0.5 || (q - m.lo).abs() < 0.5);
