@@ -446,6 +446,21 @@ pub const SECTIONS: &[Section] = &[
                 keywords: "try test simulate simulation move moving motion mechanism gear hinge joint swing spin slide works stuck fused clearance gap animate",
             },
             Feature {
+                title: "Mechanism kit (cranks and link bars)",
+                what: "Four parts that fit each other, for making things that move: a Crank wheel (a wheel with an off-centre pin), Link bars (rods and levers), Pivot pegs (a pin to turn on) and Push caps (to keep parts on). A turning wheel pushes a link back and forth, which is how toy legs walk and wings flap.",
+                steps: &[
+                    "File → New from template → Crank and rod shows one put together on plate 1 (click Try it to watch it) and the same parts laid flat to print on plate 2.",
+                    "To build your own: stand a Pivot peg on your body part and Group the two.",
+                    "Put a Crank wheel on the peg and a Link bar on the wheel's pin. Keep the same pin size on every part.",
+                    "Click Try it to check it turns.",
+                    "To print, take it apart again: select each part and click Drop to bed, then Edit → Arrange all on plate. Print one Push cap for each pin.",
+                ],
+                tip: "Holes are made a little bigger than pins using your Fit test result, so parts turn freely. Caps are a snug push fit.",
+                go: Go::Library("Moving"),
+                clip: None,
+                keywords: "mechanism crank wheel link bar rod lever peg pivot pin cap linkage walking legs wings automata toy",
+            },
+            Feature {
                 title: "Print preview",
                 what: "Layer-by-layer preview with print time, grams per colour and colour-change estimates, plus Save time tips.",
                 steps: &[

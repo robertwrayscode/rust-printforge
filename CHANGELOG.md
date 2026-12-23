@@ -2,6 +2,28 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.32.0 — 2026-12-22
+- **Mechanism kit** (Shapes → Moving): four parts that fit each other, for building things
+  that move.
+  - **Crank wheel**: a wheel with an off-centre pin. As it turns, whatever is on the pin is
+    pushed back and forth. This is what makes toy legs walk and wings flap.
+  - **Link bar**: a flat bar with 2 to 5 holes. Two holes make a connecting rod; more make a
+    lever or a leg.
+  - **Pivot peg**: a pin on a flat foot. Stand it on a body part, Group the two, and a wheel
+    or link turns on it.
+  - **Push cap**: pushes onto the tip of any pin in the kit to keep the part on.
+  - All four share one pin size (5 mm unless you change it). Holes are opened up by your
+    Fit test gap so parts turn freely; caps are a snug push fit.
+- **File → New from template → Crank and rod (to try)**: plate 1 has the kit put together
+  (click **Try it** to watch the wheel carry the rod round); plate 2 has the same parts laid
+  flat, ready to print.
+- **Try it** understands the kit: a cap pushed onto a pin stays with it and isn't listed as
+  a moving part, and a peg standing on a body counts as part of the body. It is also
+  stricter about what counts as a joint (surfaces must face each other across a gap).
+- Not yet: Try it can't work out a rod that is pinned at **both** ends (a wheel driving a
+  lever through a rod). That's next.
+- Command line: `roboforge template <number> <file>` saves a starter template.
+
 ## 1.31.0 — 2026-12-22
 - **▶ Try it** (new button at the right of the ribbon, also View → Try it…): see whether a
   design works before you print it.

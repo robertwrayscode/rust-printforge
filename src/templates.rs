@@ -4,12 +4,13 @@ use crate::scene::{Document, Kind, Object};
 use crate::shapes::Shape;
 use glam::DVec3;
 
-pub const TEMPLATES: [(&str, &str); 5] = [
+pub const TEMPLATES: [(&str, &str); 6] = [
     ("Holiday ornaments ×6", "Six flat ornaments with names, two colours each"),
     ("Gridfinity drawer", "A 3×2 baseplate and bins to fill it"),
     ("Home-lab rack starter", "10-inch keystone and vented panels, plus labels"),
     ("Chess set", "All 32 pieces: white on plate 1, black on plate 2"),
     ("Desk set", "Tablet stand, headphone hanger, coasters and cable clips"),
+    ("Crank and rod (to try)", "Plate 1: a wheel, a rod and their caps put together, to watch with Try it. Plate 2: the same parts laid flat to print"),
 ];
 
 fn extra(key: &str, p: Vec<f64>, text: &str) -> Shape {
@@ -92,6 +93,60 @@ pub fn build(i: usize) -> Document {
                         l.place(&mut doc, names[piece], extra("chess", vec![piece as f64, 70.0], ""), colour);
                     }
                 }
+            }
+            doc.switch_plate(0);
+        }
+        5 => {
+            // put together the way it works, not the way it prints: a wheel turning on a peg,
+            // with a rod on its crank pin, each kept on by a cap
+            use crate::extras::{crank_throw, CRANK_BOSS, LINK_T, PIN_PLAY, WHEEL_T};
+            let (pin, dia, spacing) = (5.0, 40.0, 40.0);
+            let throw = crank_throw(dia, 12.0, pin);
+            let put = |doc: &mut Document, name: &str, shape: Shape, size: Option<DVec3>, pos: DVec3, color: u8| -> u64 {
+                let size = size.or(shape.natural_size()).unwrap_or(DVec3::splat(20.0));
+                let id = doc.alloc_id();
+                let mut o = Object::new(id, name, Kind::Shape(shape), size);
+                o.pos = pos;
+                o.color = color;
+                doc.objects.push(o);
+                id
+            };
+            let cx = -25.0;
+            let base = put(&mut doc, "Base", Shape::Box { radius: 0.0, steps: 1 }, Some(DVec3::new(110.0, 56.0, 4.0)), DVec3::ZERO, BLACK);
+            let peg = put(&mut doc, "Pivot peg", extra("pivot_peg", vec![pin, WHEEL_T], ""), None, DVec3::new(cx, 0.0, 3.99), BLACK);
+            let mut cache = crate::scene::MeshCache::default();
+            if let Some(g) = doc.group(&[base, peg], &mut cache) {
+                if let Some(o) = doc.find_mut(g) {
+                    o.name = "Base with peg".into();
+                }
+            }
+            let wheel_z = 3.99 + 2.0 + 0.3;
+            put(&mut doc, "Crank wheel", extra("crank_wheel", vec![dia, throw, pin], ""), None, DVec3::new(cx, 0.0, wheel_z), RED);
+            put(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), None, DVec3::new(cx, 0.0, 3.99 + 1.99 + WHEEL_T + PIN_PLAY), WHITE);
+            let rod_z = wheel_z + WHEEL_T + CRANK_BOSS;
+            put(&mut doc, "Link bar", extra("link_bar", vec![spacing, 2.0, pin], ""), None, DVec3::new(cx + throw + spacing / 2.0, 0.0, rod_z + 0.3), YELLOW);
+            put(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), None, DVec3::new(cx + throw, 0.0, rod_z - 0.01 + LINK_T + PIN_PLAY), WHITE);
+            // plate 2: the same parts, each flat on the plate, ready to print
+            doc.add_plate();
+            doc.switch_plate(1);
+            l = Layout::new();
+            let base = l.place(&mut doc, "Base", Shape::Box { radius: 0.0, steps: 1 }, BLACK);
+            if let Some(o) = doc.find_mut(base) {
+                o.size = DVec3::new(110.0, 56.0, 4.0);
+                o.pos = DVec3::new(-155.0 + 55.0, -150.0 + 28.0, 0.0);
+            }
+            let peg = put(&mut doc, "Pivot peg", extra("pivot_peg", vec![pin, WHEEL_T], ""), None, DVec3::new(-155.0 + 55.0 + cx, -150.0 + 28.0, 3.99), BLACK);
+            if let Some(g) = doc.group(&[base, peg], &mut cache) {
+                if let Some(o) = doc.find_mut(g) {
+                    o.name = "Base with peg".into();
+                }
+            }
+            l.x = -155.0 + 110.0 + 8.0;
+            l.row = 56.0;
+            l.place(&mut doc, "Crank wheel", extra("crank_wheel", vec![dia, throw, pin], ""), RED);
+            l.place(&mut doc, "Link bar", extra("link_bar", vec![spacing, 2.0, pin], ""), YELLOW);
+            for _ in 0..2 {
+                l.place(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), WHITE);
             }
             doc.switch_plate(0);
         }

@@ -78,6 +78,11 @@ pub const EXTRAS: &[Extra] = &[
     Extra { key: "chess", name: "Chess piece", category: "Fun", params: &[choice("piece", &["Pawn", "Rook", "Knight", "Bishop", "Queen", "King"], 0.0), num("king height (mm)", 40.0, 120.0, 70.0)], text: None, help: "All pieces share one scale: set the king height and every piece matches." },
     Extra { key: "checker", name: "Checker", category: "Fun", params: &[num("diameter (mm)", 20.0, 45.0, 30.0), choice("style", &["Plain", "King"], 0.0)], text: None, help: "Stackable checkers piece with a ridged edge." },
     Extra { key: "gyroscope", name: "Gyroscope spinner", category: "Moving parts", params: &[num("diameter (mm)", 40.0, 90.0, 60.0), int("rings", 3.0, 6.0, 4.0)], text: None, help: "Prints in place: nested rings on cone pins that spin on different axes. Flick the inner rings after printing to free them." },
+    // ---- mechanisms: a kit of parts that fit each other (same pin size on all of them)
+    Extra { key: "crank_wheel", name: "Crank wheel", category: "Moving parts", params: &[num("diameter (mm)", 24.0, 90.0, 40.0), num("throw (mm)", 6.0, 38.0, 12.0), num("pin (mm)", 3.0, 8.0, 5.0)], text: None, help: "A wheel with an off-centre pin. As the wheel turns, a Link bar on the pin is pushed back and forth: this is what makes legs walk and wings flap. 'Throw' is how far the pin is from the middle (the stroke is twice that). The wheel turns on a Pivot peg." },
+    Extra { key: "link_bar", name: "Link bar", category: "Moving parts", params: &[num("hole spacing (mm)", 12.0, 150.0, 40.0), int("holes", 2.0, 5.0, 2.0), num("pin (mm)", 3.0, 8.0, 5.0)], text: None, help: "A flat bar with holes that turn freely on the kit's pins. Two holes make a connecting rod; three or more make a lever or a leg (pivot on one hole, push on another)." },
+    Extra { key: "pivot_peg", name: "Pivot peg", category: "Moving parts", params: &[num("pin (mm)", 3.0, 8.0, 5.0), num("holds thickness (mm)", 3.0, 20.0, 6.0)], text: None, help: "A pin on a flat foot. Stand it on your body part where something should turn and Group the two. 6 mm holds a Crank wheel, 4 mm holds a Link bar. A Push cap on the tip keeps the part on." },
+    Extra { key: "push_cap", name: "Push cap", category: "Moving parts", params: &[num("pin (mm)", 3.0, 8.0, 5.0)], text: None, help: "Pushes onto the narrow tip of a Pivot peg or a Crank wheel's pin so the part can't slide off. Add a drop of glue if it's loose." },
     // ---- signs
     Extra { key: "name_plate", name: "Name plate / sign", category: "Signs & labels", params: &[num("width (mm)", 60.0, 250.0, 140.0), num("height (mm)", 25.0, 90.0, 45.0), colour("text colour", 1.0), choice("mounting", &["None", "Two screws"], 1.0)], text: Some("Robert Wray"), help: "Raised border and text in a second colour." },
     Extra { key: "bin_label", name: "Clip-on bin label", category: "Signs & labels", params: &[num("width (mm)", 20.0, 80.0, 38.0), num("wall (mm)", 0.8, 3.0, 1.2), colour("text colour", 1.0)], text: Some("SCREWS"), help: "Clips over a bin or box wall: set 'wall' to the wall thickness. Prints standing up, as shown." },
@@ -125,6 +130,10 @@ pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
         "chess" => chess(v[0] as usize, v[1]),
         "checker" => checker(v[0], v[1] > 0.5),
         "gyroscope" => gyroscope(v[0], v[1] as usize),
+        "crank_wheel" => crank_wheel(v[0], v[1], v[2]),
+        "link_bar" => link_bar(v[0], v[1] as usize, v[2]),
+        "pivot_peg" => pivot_peg(v[0], v[1]),
+        "push_cap" => push_cap(v[0]),
         "name_plate" => name_plate(v[0], v[1], v[2] as u8, v[3] > 0.5, text),
         "bin_label" => bin_label(v[0], v[1], v[2] as u8, text),
         "braille" => braille(text, v[0] as u8),
@@ -1007,6 +1016,72 @@ fn checker(d: f64, king: bool) -> Mesh {
         out = union(vec![out, prism2d(star, h - 0.1, h + 1.2)]);
     }
     out
+}
+
+// ------------------------------------------------------------------ mechanism kit
+//
+// Every part uses the same pin: a round pin of the chosen diameter with a narrower tip for a
+// Push cap. Holes are the pin plus the moving-parts gap all round, so anything turns on anything.
+
+/// Thickness of a Link bar, and of a Crank wheel.
+pub const LINK_T: f64 = 4.0;
+pub const WHEEL_T: f64 = 6.0;
+/// Height of a Push cap (and of the narrow tip it pushes onto).
+pub const CAP_T: f64 = 3.0;
+/// Slack along a pin, so a part isn't pinched between its seat and the cap.
+pub const PIN_PLAY: f64 = 0.6;
+/// How far a Crank wheel's pin is lifted, so a Link bar on it swings clear over the wheel's own cap.
+pub const CRANK_BOSS: f64 = PIN_PLAY + CAP_T + 0.6;
+
+fn tip_r(pin: f64) -> f64 {
+    (pin / 2.0 - 0.9).max(1.0)
+}
+
+/// The throw a Crank wheel really has (kept clear of the middle hole and inside the rim).
+pub fn crank_throw(dia: f64, throw: f64, pin: f64) -> f64 {
+    let g = crate::parts::pip_gap();
+    let boss = pin / 2.0 + 2.5;
+    let lo = pin / 2.0 + g + boss + 0.8;
+    let hi = (dia / 2.0 - boss - 0.5).max(lo);
+    throw.clamp(lo, hi)
+}
+
+/// A pin standing on z0 that holds a part `hold` thick, with the tip for a cap on top.
+fn kit_pin(x: f64, y: f64, pin: f64, z0: f64, hold: f64) -> Mesh {
+    let top = z0 + hold + PIN_PLAY;
+    union(vec![cyl_z(x, y, pin / 2.0, z0, top, 48), cyl_z(x, y, tip_r(pin), top - 0.01, top + CAP_T, 32)])
+}
+
+fn pivot_peg(pin: f64, hold: f64) -> Mesh {
+    let foot = cyl_z(0.0, 0.0, pin / 2.0 + 3.0, 0.0, 2.0, 48);
+    union(vec![foot, kit_pin(0.0, 0.0, pin, 1.99, hold)])
+}
+
+fn push_cap(pin: f64) -> Mesh {
+    // a snug push fit on the tip: half the gap of a sliding fit
+    let press = crate::settings::fit_gap().unwrap_or(0.2).clamp(0.05, 0.4) * 0.5;
+    cut(cyl_z(0.0, 0.0, pin / 2.0 + 2.5, 0.0, CAP_T, 48), vec![cyl_z(0.0, 0.0, tip_r(pin) + press, -1.0, CAP_T + 1.0, 32)])
+}
+
+fn link_bar(spacing: f64, holes: usize, pin: f64) -> Mesh {
+    let g = crate::parts::pip_gap();
+    let n = holes.clamp(2, 5);
+    let half_w = pin / 2.0 + g + 2.7;
+    let len = spacing * (n - 1) as f64;
+    let body = union(vec![
+        cube(DVec3::new(0.0, -half_w, 0.0), DVec3::new(len, half_w, LINK_T)),
+        cyl_z(0.0, 0.0, half_w, 0.0, LINK_T, 48),
+        cyl_z(len, 0.0, half_w, 0.0, LINK_T, 48),
+    ]);
+    cut(body, (0..n).map(|k| cyl_z(spacing * k as f64, 0.0, pin / 2.0 + g, -1.0, LINK_T + 1.0, 48)).collect())
+}
+
+fn crank_wheel(dia: f64, throw: f64, pin: f64) -> Mesh {
+    let g = crate::parts::pip_gap();
+    let th = crank_throw(dia, throw, pin);
+    let disc = cut(cyl_z(0.0, 0.0, dia / 2.0, 0.0, WHEEL_T, 96), vec![cyl_z(0.0, 0.0, pin / 2.0 + g, -1.0, WHEEL_T + 1.0, 48)]);
+    let boss = cyl_z(th, 0.0, pin / 2.0 + 2.5, WHEEL_T - 0.01, WHEEL_T + CRANK_BOSS, 48);
+    union(vec![disc, boss, kit_pin(th, 0.0, pin, WHEEL_T + CRANK_BOSS - 0.01, LINK_T)])
 }
 
 fn gyroscope(d: f64, rings: usize) -> Mesh {

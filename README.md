@@ -93,6 +93,10 @@ own settings in the Inspector:
 - **Picture onto a part:** paint a photo or logo onto any part's surface in filament colours.
 - **Logo from SVG:** multi-colour logos, one filament per SVG colour.
 
+- **Mechanism kit:** Crank wheel, Link bar, Pivot peg and Push cap share one pin size and
+  fit each other, for building things that move. *New from template → Crank and rod* shows
+  them put together (plate 1, to watch with Try it) and laid out to print (plate 2).
+
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its
   separate pieces, finds the joints (a pin in a hole, a ring in a groove, a ball in a cup) and

@@ -49,7 +49,7 @@ use std::path::PathBuf;
 
 fn usage() {
     eprintln!(
-        "RoboForge {}\n\nUsage:\n  roboforge [project.pforge | model.stl/.obj/.3mf]   open the editor\n  roboforge check <file>                            print a printability report\n  roboforge tryit <file>                            find the moving parts and say how far each one goes\n  roboforge export <in> <out.3mf|.stl|.obj> [--generic]\n                                                     convert / export (3MF = Bambu H2C project unless --generic)\n  roboforge demo <out.pforge>                        write a sample multi-colour project",
+        "RoboForge {}\n\nUsage:\n  roboforge [project.pforge | model.stl/.obj/.3mf]   open the editor\n  roboforge check <file>                            print a printability report\n  roboforge tryit <file>                            find the moving parts and say how far each one goes\n  roboforge export <in> <out.3mf|.stl|.obj> [--generic]\n                                                     convert / export (3MF = Bambu H2C project unless --generic)\n  roboforge demo <out.pforge>                        write a sample multi-colour project\n  roboforge template <number> <out.pforge>           write one of the starter templates",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -77,7 +77,7 @@ fn attach_console() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
-    if matches!(args.first().map(|s| s.as_str()), Some("check" | "tryit" | "export" | "demo" | "parts-sheet" | "--help" | "-h")) {
+    if matches!(args.first().map(|s| s.as_str()), Some("check" | "tryit" | "export" | "demo" | "template" | "parts-sheet" | "--help" | "-h")) {
         attach_console();
     }
     match args.first().map(|s| s.as_str()) {
@@ -171,6 +171,16 @@ fn main() {
             }
             io::save_project(std::path::Path::new(&args[1]), &all).expect("save");
             println!("wrote {}", args[1]);
+        }
+        Some("template") if args.len() >= 3 => {
+            // save one of the File → New from template designs (by number, from 1)
+            let n = args[1].parse::<usize>().unwrap_or(0);
+            if n == 0 || n > templates::TEMPLATES.len() {
+                eprintln!("error: templates are numbered 1 to {}", templates::TEMPLATES.len());
+                std::process::exit(2);
+            }
+            io::save_project(std::path::Path::new(&args[2]), &templates::build(n - 1)).expect("save");
+            println!("wrote {} ({})", args[2], templates::TEMPLATES[n - 1].0);
         }
         Some("demo") if args.len() >= 2 => {
             let d = demo::demo_doc();

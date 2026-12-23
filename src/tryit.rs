@@ -93,9 +93,15 @@ impl Tree {
 
     /// Distance from `p` to the surface, or `max` if it is further than that.
     pub fn dist(&self, p: DVec3, max: f64) -> f64 {
+        self.closest(p, max).map(|c| c.distance(p)).unwrap_or(max)
+    }
+
+    /// The nearest point of the surface to `p`, if there is one within `max`.
+    pub fn closest(&self, p: DVec3, max: f64) -> Option<DVec3> {
         let mut best = max;
+        let mut at = None;
         if self.nodes.is_empty() {
-            return best;
+            return None;
         }
         let mut stack = vec![0u32];
         while let Some(ni) = stack.pop() {
@@ -106,14 +112,19 @@ impl Tree {
             }
             if n.count > 0 {
                 for t in &self.tris[n.first as usize..(n.first + n.count) as usize] {
-                    best = best.min(closest_on_tri(p, t[0], t[1], t[2]).distance(p));
+                    let c = closest_on_tri(p, t[0], t[1], t[2]);
+                    let d = c.distance(p);
+                    if d < best {
+                        best = d;
+                        at = Some(c);
+                    }
                 }
             } else {
                 stack.push(n.left);
                 stack.push(n.right);
             }
         }
-        best
+        at
     }
 }
 
@@ -560,6 +571,8 @@ struct Edge {
     axis: DVec3,
     /// how much of the way round the bearing surface goes (0..1)
     cover: f64,
+    /// a push fit: too tight to turn, the two stay together
+    fixed: bool,
 }
 
 fn eigenvectors(m: DMat3) -> [DVec3; 3] {
@@ -602,8 +615,9 @@ fn eigenvectors(m: DMat3) -> [DVec3; 3] {
 }
 
 /// Look for a pin-in-hole style bearing between `p` and `q`: surfaces of `p` close to `q`
-/// that wrap round a common line. Returns (pivot, axis, cover) candidates, best first.
-fn bearings(p: &Piece, q: &Piece) -> Vec<(DVec3, DVec3, f64)> {
+/// that wrap round a common line. Returns (pivot, axis, cover, clearance) candidates, best
+/// first; clearance is the room between the two round the line.
+fn bearings(p: &Piece, q: &Piece) -> Vec<(DVec3, DVec3, f64, f64)> {
     // triangles of p that are near q: (centre, normal, area)
     let near_box = Aabb { min: q.bounds.min - DVec3::splat(NEAR), max: q.bounds.max + DVec3::splat(NEAR) };
     let mut near: Vec<(DVec3, DVec3, f64)> = vec![];
@@ -612,9 +626,13 @@ fn bearings(p: &Piece, q: &Piece) -> Vec<(DVec3, DVec3, f64)> {
         if c.cmplt(near_box.min).any() || c.cmpgt(near_box.max).any() {
             continue;
         }
-        if q.tree.dist(c, NEAR) < NEAR {
+        if let Some(at) = q.tree.closest(c, NEAR) {
             let (n, a) = p.mesh.tri_normal_area(t);
-            if a > 1e-9 {
+            // only faces that look straight across a gap at the other piece: a pin's side
+            // facing its hole, not a cap's rim that happens to hover over a flat face
+            let d = at - c;
+            let facing = d.length() < 1e-6 || d.normalize().dot(n).abs() > 0.7;
+            if a > 1e-9 && facing {
                 near.push((c, n, a));
             }
         }
@@ -636,12 +654,12 @@ fn bearings(p: &Piece, q: &Piece) -> Vec<(DVec3, DVec3, f64)> {
     for a in dirs {
         // on anything round about this line (a pin, a hole, a cone, a groove) the surface
         // normal points straight at the line. Flat faces square to the line say nothing.
-        let rad: Vec<(DVec3, DVec3, f64)> = near
+        let rad: Vec<(DVec3, DVec3, f64, bool)> = near
             .iter()
             .filter(|(_, n, _)| n.dot(a).abs() < 0.95)
             .map(|(c, n, w)| {
                 let nr = (*n - a * n.dot(a)).normalize();
-                (*c, a.cross(nr), *w)
+                (*c, a.cross(nr), *w, n.dot(a).abs() < 0.3)
             })
             .collect();
         if rad.len() < 8 {
@@ -655,7 +673,7 @@ fn bearings(p: &Piece, q: &Piece) -> Vec<(DVec3, DVec3, f64)> {
         for round in 0..8 {
             let mut m = DMat3::from_cols(a * a.x, a * a.y, a * a.z) * total;
             let mut r = a * a.dot(mean) * total;
-            for (p0, t, w) in &rad {
+            for (p0, t, w, _) in &rad {
                 let res = t.dot(c - *p0);
                 let w = if round == 0 { *w } else { *w / (1.0 + (res / 0.15).powi(2)) };
                 m += DMat3::from_cols(*t * t.x, *t * t.y, *t * t.z) * w;
@@ -673,19 +691,23 @@ fn bearings(p: &Piece, q: &Piece) -> Vec<(DVec3, DVec3, f64)> {
         // how far round the line do the well-fitting surfaces go?
         let (e1, e2) = a.any_orthonormal_pair();
         let mut bins = [false; 36];
-        for (p0, t, _) in &rad {
+        let mut clear = NEAR;
+        for (p0, t, _, square) in &rad {
             let v = *p0 - c;
             let v = v - a * v.dot(a);
             let r = v.length();
             if r < 1e-6 || t.dot(v).abs() > 0.12 * r + 0.05 {
                 continue;
             }
+            if *square {
+                clear = clear.min(q.tree.dist(*p0, NEAR));
+            }
             let ang = v.dot(e2).atan2(v.dot(e1)).to_degrees().rem_euclid(360.0);
             bins[((ang / 10.0) as usize).min(35)] = true;
         }
         let cover = bins.iter().filter(|b| **b).count() as f64 / 36.0;
         if cover >= 0.55 {
-            out.push((c, a, cover));
+            out.push((c, a, cover, clear));
         }
     }
     out.sort_by(|x, y| y.2.total_cmp(&x.2));
@@ -704,6 +726,8 @@ struct Sim<'a> {
     slides: &'a [Vec<(DVec3, bool)>],
     /// pairs that already run into each other where they sit: never tested
     ignore: &'a HashSet<(usize, usize)>,
+    /// pairs pushed tightly together (a cap on a pin): they move as one
+    fixed: &'a [(usize, usize)],
     poses: Vec<DMat4>,
     /// which moving group each piece is in (the group's leading piece), if it has moved
     group: Vec<Option<usize>>,
@@ -715,9 +739,9 @@ struct Sim<'a> {
 }
 
 impl<'a> Sim<'a> {
-    fn new(pieces: &'a [Piece], edges: &'a [Edge], slides: &'a [Vec<(DVec3, bool)>], ignore: &'a HashSet<(usize, usize)>) -> Self {
+    fn new(pieces: &'a [Piece], edges: &'a [Edge], slides: &'a [Vec<(DVec3, bool)>], ignore: &'a HashSet<(usize, usize)>, fixed: &'a [(usize, usize)]) -> Self {
         let n = pieces.len();
-        Sim { pieces, edges, slides, ignore, poses: vec![DMat4::IDENTITY; n], group: vec![None; n], lead: vec![None; n], pref: vec![1.0; n], last_block: None }
+        Sim { pieces, edges, slides, ignore, fixed, poses: vec![DMat4::IDENTITY; n], group: vec![None; n], lead: vec![None; n], pref: vec![1.0; n], last_block: None }
     }
 
     fn hits(&self, i: usize, j: usize) -> bool {
@@ -739,9 +763,11 @@ impl<'a> Sim<'a> {
         while k < seen.len() {
             let x = seen[k];
             k += 1;
-            for e in self.edges {
-                let y = if e.a == x { e.b } else if e.b == x { e.a } else { continue };
-                if (x == i && y == across) || (x == across && y == i) {
+            let joints = self.edges.iter().map(|e| (e.a, e.b, true));
+            let stuck = self.fixed.iter().map(|f| (f.0, f.1, false));
+            for (a, b, joint) in joints.chain(stuck) {
+                let y = if a == x { b } else if b == x { a } else { continue };
+                if joint && ((x == i && y == across) || (x == across && y == i)) {
                     continue;
                 }
                 if y == across {
@@ -804,7 +830,7 @@ impl<'a> Sim<'a> {
                         }
                     }
                     // a slider in a track can be pushed along it; a lid resting on a box can't
-                    if ways.is_empty() && !self.edges.iter().any(|e| e.a == j || e.b == j) {
+                    if ways.is_empty() && !self.edges.iter().any(|e| e.a == j || e.b == j) && !self.fixed.iter().any(|f| f.0 == j || f.1 == j) {
                         for (d, both) in &self.slides[j] {
                             if *both {
                                 ways.push((j, vec![j], Joint::Slide { dir: *d }, 0.0));
@@ -875,8 +901,8 @@ struct Sweep {
 
 /// Move a group one way along its joint until it stops, comes free, or reaches `max`.
 #[allow(clippy::too_many_arguments)]
-fn sweep(pieces: &[Piece], edges: &[Edge], slides: &[Vec<(DVec3, bool)>], ignore: &HashSet<(usize, usize)>, lead: usize, members: &[usize], joint: Joint, sign: f64, max: f64, step: f64, cancel: &AtomicBool) -> Sweep {
-    let mut sim = Sim::new(pieces, edges, slides, ignore);
+fn sweep(pieces: &[Piece], edges: &[Edge], slides: &[Vec<(DVec3, bool)>], ignore: &HashSet<(usize, usize)>, fixed: &[(usize, usize)], lead: usize, members: &[usize], joint: Joint, sign: f64, max: f64, step: f64, cancel: &AtomicBool) -> Sweep {
+    let mut sim = Sim::new(pieces, edges, slides, ignore, fixed);
     let mut q = 0.0f64;
     let mut frames = vec![];
     let mut stop = None;
@@ -951,11 +977,11 @@ pub fn run(input: Input, progress: &Progress) -> Report {
     // ----- how close is everything to everything else?
     let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).filter(|&(i, j)| box_gap(&pieces[i].bounds, &pieces[j].bounds) <= NEAR).collect();
     let cap = input.tight_gap.max(TOUCH * 2.0);
-    let found: Vec<Option<Close>> = pairs
+    let found: Vec<(Option<Close>, bool)> = pairs
         .par_iter()
         .map(|&(i, j)| {
             if cancel.load(Ordering::Relaxed) {
-                return None;
+                return (None, false);
             }
             let (a, b) = (&pieces[i], &pieces[j]);
             let mut cut = vec![];
@@ -968,10 +994,12 @@ pub fn run(input: Input, progress: &Progress) -> Report {
                 ta.dedup();
                 tb.sort_unstable();
                 tb.dedup();
-                return Some(Close { a: i, b: j, gap: 0.0, overlap: true, same_object: same, tris_a: ta, tris_b: tb });
+                return (Some(Close { a: i, b: j, gap: 0.0, overlap: true, same_object: same, tris_a: ta, tris_b: tb }), true);
             }
             if !same {
-                return None;
+                // resting against each other?
+                let touching = walk(&a.tree, &b.tree, &DMat4::IDENTITY, TOUCH, &mut |x, _, q| tri_dist(&a.tree.tris[x], q) <= TOUCH);
+                return (None, touching);
             }
             // separate objects sitting close is how things fit together (meshing teeth, a
             // lid on a box); only the pieces of one object, printed in one go, must keep apart.
@@ -979,12 +1007,13 @@ pub fn run(input: Input, progress: &Progress) -> Report {
             let limit = input.stuck_gap.max(input.tight_gap * 0.85);
             let (g, ta, tb) = gap(a, b, cap, limit - 0.005);
             if g < limit - 0.005 {
-                return Some(Close { a: i, b: j, gap: g, overlap: false, same_object: same, tris_a: ta, tris_b: tb });
+                return (Some(Close { a: i, b: j, gap: g, overlap: false, same_object: same, tris_a: ta, tris_b: tb }), false);
             }
-            None
+            (None, false)
         })
         .collect();
-    report.close = found.into_iter().flatten().collect();
+    let touching: Vec<(usize, usize)> = pairs.iter().zip(&found).filter(|(_, f)| f.1).map(|(p, _)| *p).collect();
+    report.close = found.into_iter().filter_map(|f| f.0).collect();
     report.close.sort_by(|x, y| x.gap.total_cmp(&y.gap));
     let ignore: HashSet<(usize, usize)> = report.close.iter().filter(|c| c.overlap).map(|c| (c.a, c.b)).collect();
     progress.percent.store(25, Ordering::Relaxed);
@@ -999,18 +1028,28 @@ pub fn run(input: Input, progress: &Progress) -> Report {
             }
             let (p, q) = (&pieces[i], &pieces[j]);
             let mut out = vec![];
-            for (pivot, axis, cover) in bearings(p, q) {
+            for (pivot, axis, cover, clear) in bearings(p, q) {
                 let jt = Joint::Turn { pivot, axis };
                 let turns = |sign: f64| (1..=3).all(|k| !hit(p, &jt.at(sign * k as f64), q, &DMat4::IDENTITY, None));
                 if turns(1.0) || turns(-1.0) {
-                    out.push(Edge { a: i, b: j, pivot, axis, cover });
+                    // separate parts pushed on this tightly (a cap on a pin) don't turn: they stay together
+                    let fixed = p.object != q.object && clear < 0.75 * input.stuck_gap;
+                    out.push(Edge { a: i, b: j, pivot, axis, cover, fixed });
                 }
             }
             out
         })
         .collect();
     let mut edges: Vec<Edge> = vec![];
+    let mut fixed: Vec<(usize, usize)> = vec![];
     for e in cands.into_iter().flatten() {
+        if e.fixed {
+            let k = (e.a.min(e.b), e.a.max(e.b));
+            if !fixed.contains(&k) {
+                fixed.push(k);
+            }
+            continue;
+        }
         let same = edges.iter_mut().find(|o| {
             (o.a.min(o.b), o.a.max(o.b)) == (e.a.min(e.b), e.a.max(e.b)) && o.axis.dot(e.axis).abs() > 0.99 && (e.pivot - o.pivot).cross(o.axis).length() < 1.0
         });
@@ -1023,6 +1062,7 @@ pub fn run(input: Input, progress: &Progress) -> Report {
             None => edges.push(e),
         }
     }
+    edges.retain(|e| !fixed.contains(&(e.a.min(e.b), e.a.max(e.b))));
     progress.percent.store(40, Ordering::Relaxed);
 
     // ----- slides: which way can each piece go without anything stopping it at once?
@@ -1045,13 +1085,17 @@ pub fn run(input: Input, progress: &Progress) -> Report {
     for i in 0..n {
         let has_neighbour = !slide_dirs[i].is_empty();
         let open = slide_dirs[i].iter().map(|d| d.1 as usize + d.2 as usize).sum::<usize>();
-        let jointed = edges.iter().any(|e| e.a == i || e.b == i);
+        let jointed = edges.iter().any(|e| e.a == i || e.b == i) || fixed.iter().any(|f| f.0 == i || f.1 == i);
+        let rests = touching.iter().any(|t| t.0 == i || t.1 == i);
         if !jointed && (!has_neighbour || open >= 5) {
             // nothing holds it: it just sits there
-            if n > 1 {
+            if n > 1 && !rests {
                 report.loose.push(i);
             }
             continue;
+        }
+        if fixed.iter().any(|f| f.0 == i || f.1 == i) {
+            continue; // pushed on tight: it doesn't slide off by itself
         }
         // the biggest piece of a cluster is the body: the others slide on it, not it on them
         let body = (0..n).all(|j| j == i || box_gap(&pieces[i].bounds, &pieces[j].bounds) > NEAR || pieces[j].volume <= pieces[i].volume);
@@ -1075,13 +1119,29 @@ pub fn run(input: Input, progress: &Progress) -> Report {
     }
     let mut jobs: Vec<Job> = vec![];
     {
-        let sim = Sim::new(&pieces, &edges, &slides, &ignore);
-        let weight = |s: &[usize]| s.iter().map(|&k| pieces[k].volume).sum::<f64>();
+        let sim = Sim::new(&pieces, &edges, &slides, &ignore, &fixed);
+        // a side weighs what it is plus whatever it stands on or leans against, so a peg
+        // standing on a big body counts as part of the body and the wheel on it is what turns
+        let weight = |s: &[usize], other: &[usize]| {
+            let mut all: Vec<usize> = s.to_vec();
+            let mut k = 0;
+            while k < all.len() {
+                let x = all[k];
+                k += 1;
+                for t in &touching {
+                    let y = if t.0 == x { t.1 } else if t.1 == x { t.0 } else { continue };
+                    if !all.contains(&y) && !other.contains(&y) {
+                        all.push(y);
+                    }
+                }
+            }
+            all.iter().map(|&k| pieces[k].volume).sum::<f64>()
+        };
         for e in &edges {
             let (sa, sb) = (sim.side(e.a, e.b), sim.side(e.b, e.a));
             let (lead, partner, members) = match (sa, sb) {
                 (Some(sa), Some(sb)) => {
-                    if weight(&sa) <= weight(&sb) { (e.a, e.b, sa) } else { (e.b, e.a, sb) }
+                    if weight(&sa, &sb) <= weight(&sb, &sa) { (e.a, e.b, sa) } else { (e.b, e.a, sb) }
                 }
                 // joined round the back as well: just try the smaller piece on its own
                 _ => {
@@ -1117,12 +1177,12 @@ pub fn run(input: Input, progress: &Progress) -> Report {
                 Joint::Slide { .. } => 0.25,
             };
             let max = if turn { 360.0 } else { 400.0 };
-            let up = sweep(&pieces, &edges, &slides, &ignore, job.lead, &job.members, job.joint, 1.0, max, step, cancel);
+            let up = sweep(&pieces, &edges, &slides, &ignore, &fixed, job.lead, &job.members, job.joint, 1.0, max, step, cancel);
             let full = turn && up.reach >= 360.0 - 1e-6;
             let down = if full {
                 Sweep { reach: 0.0, frames: vec![], stop: None, free: false }
             } else {
-                sweep(&pieces, &edges, &slides, &ignore, job.lead, &job.members, job.joint, -1.0, if turn { 360.0 - up.reach } else { max }, step, cancel)
+                sweep(&pieces, &edges, &slides, &ignore, &fixed, job.lead, &job.members, job.joint, -1.0, if turn { 360.0 - up.reach } else { max }, step, cancel)
             };
             let k = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress.percent.store(50 + 50 * k / total, Ordering::Relaxed);
@@ -1436,6 +1496,26 @@ mod tests {
             let r = library(name);
             assert!(r.motions.is_empty() && r.close.is_empty(), "{name}: {:?}", r.lines());
         }
+    }
+
+    #[test]
+    fn crank_and_rod_from_the_kit() {
+        // the "Crank and rod" template: wheel on a peg, rod on the crank pin, a cap on each
+        let doc = crate::templates::build(5);
+        let mut cache = crate::scene::MeshCache::default();
+        let mut input = Input::from_doc(&doc, &mut cache, &[]);
+        (input.stuck_gap, input.tight_gap) = (0.2, 0.3);
+        let r = run(input, &Progress::default());
+        assert_eq!(r.pieces.len(), 5, "{:?}", r.lines());
+        assert!(r.close.is_empty(), "nothing overlaps: {:?}", r.lines());
+        let at = |n: &str| r.pieces.iter().position(|p| p.name == n).unwrap();
+        let (wheel, rod) = (at("Crank wheel"), at("Link bar"));
+        assert_eq!(r.motions.len(), 2, "the wheel and the rod move; the caps and base don't: {:?}", r.lines());
+        let w = r.motions.iter().find(|m| m.piece == wheel).unwrap_or_else(|| panic!("{:?}", r.lines()));
+        assert!(w.full && w.carried.contains(&rod) && w.carried.len() == 2, "rod and its cap ride on the wheel: {:?}", r.lines());
+        let l = r.motions.iter().find(|m| m.piece == rod).unwrap_or_else(|| panic!("{:?}", r.lines()));
+        assert!(l.full && l.joint.is_turn(), "{:?}", r.lines());
+        assert!(r.loose.is_empty(), "{:?}", r.lines());
     }
 
     #[test]
