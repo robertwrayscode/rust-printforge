@@ -96,7 +96,8 @@ own settings in the Inspector:
 - **Mechanism kit:** Crank wheel, Link bar, Pivot peg and Push cap share one pin size and
   fit each other, for building things that move. *New from template → Crank and rod* shows
   them put together (plate 1, to watch with Try it) and laid out to print (plate 2). *Crank and lever*
-  is the kit as a working four-bar linkage: a wheel rocking a lever.
+  is the kit as a working four-bar linkage: a wheel rocking a lever. The AI helper builds these
+  on request ("a wheel that flaps a wing") and runs Try it on the result.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its

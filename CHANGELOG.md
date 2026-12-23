@@ -2,6 +2,24 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.34.0 — 2026-12-23
+- **The AI helper can build things that move.** Ask for "a wheel that flaps a wing" or "a
+  handle that makes an arm wave" and it adds a working crank, rod and lever on a base.
+  - The helper doesn't place pins and holes itself. It asks RoboForge for a mechanism by
+    size and style, and RoboForge puts it together with every pin lined up, every part at a
+    height where it clears the others, and the proportions checked so the wheel can go all
+    the way round. Impossible sizes are refused with the reason.
+  - Three styles: **rocker** (the lever rocks), **arm** (the far end swings twice as far, for
+    arms, wings and legs) and **seesaw** (the far end goes the opposite way).
+  - **It checks its own work.** After building, the helper runs Try it and tells you what it
+    found ("the wheel turns all the way round… it moves Wing, Rod…"). If something is in the
+    way it goes back once and fixes it before handing over.
+  - Mechanisms are made put together, to try. Lay the parts flat before printing: select
+    them, Drop to bed, then Edit → Arrange all on plate.
+- Not yet: these are mechanisms on a flat base that you turn by hand. A toy that stands on
+  its wheels and walks when pushed needs parts mounted on its sides, which the kit doesn't
+  do yet.
+
 ## 1.33.0 — 2026-12-23
 - **Try it now works out linkages**: parts joined in a ring, where no piece can move by
   itself. A wheel's crank pin pushes a rod, the rod rocks a lever, and the lever is pinned

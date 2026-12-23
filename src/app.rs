@@ -231,13 +231,17 @@ struct AiPanel {
     test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     test_result: String,
     started: Option<std::time::Instant>,
+    /// Try it running on what the helper just built: (what it found, is anything wrong)
+    try_rx: Option<std::sync::mpsc::Receiver<(Vec<String>, bool)>>,
+    /// the helper has already been sent back once to fix this request
+    fixed_once: bool,
 }
 
 impl Default for AiPanel {
     fn default() -> Self {
         let settings = crate::ai::AiSettings::load();
         let show_settings = crate::settings::get("ai_url").is_empty();
-        Self { open: false, settings, show_settings, shown: vec![], history: vec![], input: String::new(), rx: None, test_rx: None, test_result: String::new(), started: None }
+        Self { open: false, settings, show_settings, shown: vec![], history: vec![], input: String::new(), rx: None, test_rx: None, test_result: String::new(), started: None, try_rx: None, fixed_once: false }
     }
 }
 
@@ -3736,11 +3740,40 @@ impl App {
     }
 
     fn ai_send(&mut self, ctx: &egui::Context) {
+        if self.ai.rx.is_some() {
+            return;
+        }
+        self.ai.fixed_once = false;
         let text = self.ai.input.trim().to_string();
+        self.ai.input.clear();
+        self.ai_ask(ctx, text);
+    }
+
+    /// After the helper builds something that moves: run Try it on the result, so the user
+    /// (and the helper, next time it's asked) hears whether it works.
+    fn ai_try(&mut self, ctx: &egui::Context) {
+        let input = crate::tryit::Input::from_doc(&self.doc, &mut self.cache, &[]);
+        if input.objects.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::tryit::run(input, &crate::tryit::Progress::default());
+            // a crank that can't get all the way round, or parts in each other's way, is a fault
+            let stuck = r.motions.iter().any(|m| r.pieces[m.piece].name.to_lowercase().contains("wheel") && m.joint.is_turn() && !m.full);
+            let bad = !r.close.is_empty() || stuck || r.motions.is_empty() || r.skipped.is_some();
+            let lines: Vec<String> = r.lines().into_iter().filter(|l| l.starts_with("[problem]") || l.starts_with("[moves]") || r.skipped.is_some() || l.starts_with("No moving")).map(|l| l.replace("[problem] ", "✖ ").replace("[moves] ", "")).collect();
+            let _ = tx.send((lines, bad));
+            ctx2.request_repaint();
+        });
+        self.ai.try_rx = Some(rx);
+    }
+
+    fn ai_ask(&mut self, ctx: &egui::Context, text: String) {
         if text.is_empty() || self.ai.rx.is_some() {
             return;
         }
-        self.ai.input.clear();
         self.ai.shown.push((true, text.clone()));
         self.ai.history.push(crate::ai::Msg { user: true, text });
         let keep = self.ai.history.len().saturating_sub(10);
@@ -3757,7 +3790,28 @@ impl App {
         self.ai.started = Some(std::time::Instant::now());
     }
 
-    fn ai_poll(&mut self) {
+    fn ai_poll(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.ai.try_rx {
+            if let Ok((lines, bad)) = rx.try_recv() {
+                self.ai.try_rx = None;
+                let found = lines.join("\n");
+                if bad && !self.ai.fixed_once && self.ai.rx.is_none() {
+                    // send the helper back once to put it right
+                    self.ai.fixed_once = true;
+                    self.ai.shown.push((false, format!("▶ I tried it and it isn't right yet:\n{found}\nHaving another go…")));
+                    self.ai_ask(ctx, format!("RoboForge tried the design with Try it and found this:\n{found}\nPlease fix it so the wheel turns all the way round and nothing is in anything else's way."));
+                    // that follow-up is the program talking, not the user: don't show it as theirs
+                    if self.ai.shown.last().is_some_and(|m| m.0) {
+                        self.ai.shown.pop();
+                    }
+                } else {
+                    let head = if bad { "▶ I tried it and it still isn't right:" } else { "▶ I tried it and it works:" };
+                    let tail = if bad { "\nTell me what to change, or press Ctrl+Z to undo." } else { "\nClick Try it in the ribbon to watch it move." };
+                    self.ai.shown.push((false, format!("{head}\n{found}{tail}")));
+                    self.ai.history.push(crate::ai::Msg { user: true, text: format!("(RoboForge's Try it result for the design as it is now: {found})") });
+                }
+            }
+        }
         if let Some(rx) = &self.ai.test_rx {
             if let Ok(r) = rx.try_recv() {
                 self.ai.test_result = match r {
@@ -3781,10 +3835,19 @@ impl App {
                     Some(plan) if plan["actions"].as_array().map(|a| !a.is_empty()).unwrap_or(false) => {
                         let r = crate::ai::apply(&plan, &mut self.doc, &mut self.cache);
                         let mut msg = if r.say.is_empty() { "Done.".to_string() } else { r.say.clone() };
+                        for n in &r.notes {
+                            msg.push_str(&format!("\n{n}"));
+                        }
                         if !r.problems.is_empty() {
                             msg.push_str(&format!("\n(Skipped: {})", r.problems.join("; ")));
                         }
                         msg.push_str("\nNot right? Ctrl+Z undoes it, or tell me what to change.");
+                        // anything with a crank in it gets tried, whether the helper just
+                        // built it or just changed something near it
+                        let has_crank = self.doc.objects.iter().any(|o| matches!(&o.kind, Kind::Shape(crate::shapes::Shape::Extra { key, .. }) if key == "crank_wheel"));
+                        if r.mechanisms > 0 || has_crank {
+                            self.ai_try(ctx);
+                        }
                         self.ai.shown.push((false, msg));
                         self.ai.history.push(crate::ai::Msg { user: false, text: raw });
                         if !r.changed.is_empty() {
@@ -3809,7 +3872,7 @@ impl App {
     }
 
     fn ai_window(&mut self, ctx: &egui::Context) {
-        self.ai_poll();
+        self.ai_poll(ctx);
         if !self.ai.open {
             return;
         }
@@ -3953,7 +4016,7 @@ impl App {
             self.ai.settings.save();
             self.ai_send(ctx);
         }
-        if self.ai.rx.is_some() {
+        if self.ai.rx.is_some() || self.ai.try_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if !open {
@@ -9575,6 +9638,22 @@ impl App {
                 }
                 self.report = Some(r);
                 self.geometry_dirty = true;
+            }
+        }
+        if frame == 6 {
+            // ROBOFORGE_SHOT_AI="a request": open the AI helper, send it, and wait for the answer
+            if let Ok(v) = std::env::var("ROBOFORGE_SHOT_AI") {
+                if !self.ai.open {
+                    self.ai.open = true;
+                    self.ai.show_settings = false;
+                    self.ai.input = v;
+                    self.ai_send(ctx);
+                }
+                self.ai_poll(ctx);
+                if self.ai.rx.is_some() || self.ai.try_rx.is_some() {
+                    ctx.request_repaint();
+                    return;
+                }
             }
         }
         if frame == 7 {

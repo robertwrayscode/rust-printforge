@@ -19,6 +19,7 @@ pub mod tools;
 pub mod tryit;
 pub mod my_parts;
 pub mod sculpt;
+pub mod mechanism;
 pub mod mesh;
 pub mod render;
 pub mod scene;

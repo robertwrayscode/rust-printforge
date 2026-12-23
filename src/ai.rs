@@ -187,7 +187,7 @@ Rules:
   Example: to stand a 30 mm cup against the outside of the LEFT wall of a tray centred at x=0 that is 120 wide, put the cup at x = -60 - 15 = -75 (same y as the tray).
   To put a feature INSIDE a part along its back edge, keep it within the part: y = back - (feature depth)/2.
 - Before answering, check every part: is it where the user said (left/right/front/back/on top), touching what it should touch, and not sticking out where it shouldn't?
-- Parts that come apart (lids, jar caps, separate pieces) go BESIDE what they fit, on the plate (z = 0), at least 10 mm apart — never stacked on top and never in the same group. Decorations like raised text that belong to the lid sit on the lid and may be grouped with the lid only.
+- Parts that come apart (lids, jar caps, separate pieces) go BESIDE what they fit, on the plate (z = 0), at least 10 mm apart — never stacked on top and never in the same group. (The one exception is a "mechanism" action, below, which is put together on purpose.) Decorations like raised text that belong to the lid sit on the lid and may be grouped with the lid only.
 - Only group parts that must become one solid piece (or holes with what they cut).
 - pos is the CENTRE OF THE BOTTOM of the part. z=0 means sitting on the print plate. To put B on top of A: B.z = A.z + A.height.
 - rot is in degrees around X, Y, Z (applied in that order). Usually [0,0,0].
@@ -199,6 +199,17 @@ Rules:
 - Use the ready-made parts (hinges, bolts, gears, jars, hooks…) when they fit the request, and set their params.
 - Use existing object ids from the scene when changing what is already there. Your own new parts get ids you choose (like "a1").
 - If the request is unclear, make a sensible choice and mention it in "say".
+
+Moving mechanisms:
+- For anything that should MOVE when a wheel is turned (a waving arm, a flapping wing, a nodding head, a kicking or rocking leg, a seesaw), use ONE action. RoboForge then puts a whole working mechanism together with every pin lined up with its hole:
+  {{"op":"mechanism","id":"m1","kind":"crank_lever","pos":[x,y],"wheel":40,"throw":12,"rod":40,"lever":40,"style":"rocker","colors":{{"base":1,"wheel":2,"rod":3,"lever":4}}}}
+  wheel = wheel diameter. throw = how far the crank pin is from the middle of the wheel: a bigger throw gives a bigger movement, but it must be well under both rod and lever. rod = rod length. lever = distance from the lever's pivot to where the rod pushes it.
+  style "rocker": the lever is pinned at one end and rocks. "arm": pinned at one end and pushed in the middle, so its far end swings twice as far (use this for arms, wings and legs). "seesaw": pinned in the middle, so the far end goes the opposite way.
+  It makes a flat base with the wheel, rod and lever on it, put together the way it works, not laid out for printing. pos is the middle of the base. All sizes are in mm; leave out any you don't care about.
+  Later actions in the same answer can refer to its parts as "m1.base", "m1.wheel", "m1.rod" and "m1.lever" (to rename or recolour them).
+- Never add "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
+- To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
+- When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit → Arrange all on plate.
 
 Shapes (name, category, default size, settings you may set in params):
 {shapes}
@@ -313,6 +324,10 @@ pub struct Applied {
     pub say: String,
     pub changed: Vec<u64>,
     pub problems: Vec<String>,
+    /// what RoboForge worked out for itself along the way (shown to the user)
+    pub notes: Vec<String>,
+    /// how many mechanisms were put together (worth a Try it afterwards)
+    pub mechanisms: usize,
 }
 
 /// Apply a plan to the document. Returns what to tell the user.
@@ -321,6 +336,8 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
     let mut ids: std::collections::HashMap<String, u64> = Default::default();
     let mut changed = vec![];
     let mut problems = vec![];
+    let mut notes = vec![];
+    let mut mechanisms = 0;
     let resolve = |v: &Value, ids: &std::collections::HashMap<String, u64>| -> Option<u64> {
         if let Some(n) = v.as_u64() {
             return Some(n);
@@ -425,10 +442,50 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                     }
                 }
             }
+            "mechanism" => {
+                use crate::mechanism::{CrankLever, Lever};
+                let mut spec = CrankLever::default();
+                let num = |k: &str, d: f64| a[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
+                spec.wheel = num("wheel", spec.wheel);
+                spec.throw = num("throw", spec.throw);
+                spec.rod = num("rod", spec.rod);
+                spec.lever = num("lever", spec.lever);
+                spec.pin = num("pin", spec.pin);
+                spec.style = match a["style"].as_str().unwrap_or("rocker").to_ascii_lowercase().as_str() {
+                    "arm" | "wing" | "leg" | "wave" => Lever::Arm,
+                    "seesaw" | "see-saw" => Lever::Seesaw,
+                    _ => Lever::Rocker,
+                };
+                if let Some(p) = a["pos"].as_array().filter(|p| p.len() >= 2) {
+                    if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+                        spec.at = glam::DVec2::new(x, y);
+                    }
+                }
+                for (k, key) in ["base", "wheel", "rod", "lever", "caps", "peg"].iter().enumerate() {
+                    if let Some(c) = colour(&a["colors"][*key], &doc.filaments) {
+                        spec.colors[k] = c;
+                    }
+                }
+                match spec.build(doc, cache) {
+                    Ok(b) => {
+                        if let Some(k) = a["id"].as_str() {
+                            for (part, id) in [("base", b.base), ("wheel", b.wheel), ("rod", b.rod), ("lever", b.lever)] {
+                                ids.insert(format!("{k}.{part}"), id);
+                            }
+                        }
+                        changed.extend([b.base, b.wheel, b.rod, b.lever]);
+                        changed.extend(&b.small);
+                        notes.extend(b.notes);
+                        notes.push(format!("The lever rocks through about {:.0}°, so its far end travels about {:.0} mm.", b.swing, b.travel));
+                        mechanisms += 1;
+                    }
+                    Err(e) => problems.push(format!("the mechanism: {e}")),
+                }
+            }
             other => problems.push(format!("unknown step \"{other}\"")),
         }
     }
-    Applied { say, changed, problems }
+    Applied { say, changed, problems, notes, mechanisms }
 }
 
 #[cfg(test)]
@@ -464,6 +521,39 @@ mod tests {
         assert!(matches!(g.kind, Kind::Group { .. }));
         let p = system_prompt(&doc, &[]);
         assert!(p.contains("\"Hinge\"") && p.contains("Current scene") && p.contains("ROBERT"));
+    }
+
+    #[test]
+    fn plan_builds_a_working_mechanism() {
+        let mut doc = Document::default();
+        let mut cache = crate::scene::MeshCache::default();
+        let plan = json!({"say":"A waving arm. Click Try it to watch it.","actions":[
+            {"op":"mechanism","id":"m1","kind":"crank_lever","pos":[20,10],"throw":14,"rod":45,"lever":35,"style":"arm","colors":{"lever":"yellow","wheel":"red"}},
+            {"op":"modify","target":"m1.lever","name":"Arm"},
+            {"op":"modify","target":"m1.wheel","name":"Handle wheel"}
+        ]});
+        let r = apply(&plan, &mut doc, &mut cache);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.mechanisms, 1);
+        assert!(r.notes.iter().any(|n| n.contains("rocks through")), "{:?}", r.notes);
+        let arm = doc.objects.iter().find(|o| o.name == "Arm").expect("the lever was renamed");
+        assert!(matches!(&arm.kind, Kind::Shape(Shape::Extra { key, p, .. }) if key == "link_bar" && p[1] == 3.0), "an arm is a three-hole bar");
+        assert!(doc.objects.iter().any(|o| o.name == "Handle wheel"));
+        assert!(doc.objects.iter().any(|o| o.name == "Base with pegs"));
+        // and it really works: the wheel goes all the way round and takes the arm with it
+        let mut input = crate::tryit::Input::from_doc(&doc, &mut cache, &[]);
+        (input.stuck_gap, input.tight_gap) = (0.2, 0.3);
+        let t = crate::tryit::run(input, &crate::tryit::Progress::default());
+        let at = |n: &str| t.pieces.iter().position(|p| p.name == n).unwrap();
+        let m = t.motions.iter().find(|m| m.piece == at("Handle wheel")).unwrap_or_else(|| panic!("{:?}", t.lines()));
+        assert!(m.full && m.driven.contains(&at("Arm")) && t.close.is_empty(), "{:?}", t.lines());
+        // an impossible one is refused with a reason and leaves nothing behind
+        let before = doc.objects.len();
+        let r = apply(&json!({"actions":[{"op":"mechanism","throw":30,"rod":20,"lever":20,"wheel":80}]}), &mut doc, &mut cache);
+        assert!(r.problems.iter().any(|p| p.contains("throw")), "{:?}", r.problems);
+        assert_eq!(doc.objects.len(), before);
+        let p = system_prompt(&doc, &[]);
+        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Crank wheel\""));
     }
 
     #[test]
