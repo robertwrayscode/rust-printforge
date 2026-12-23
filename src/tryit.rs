@@ -1456,8 +1456,30 @@ pub fn run(input: Input, progress: &Progress) -> Report {
             bodies.sort_by(|a, b| heft(b).total_cmp(&heft(a)));
             let body_of = |i: usize| bodies.iter().position(|b| b.contains(&i)).unwrap();
             let joints: Vec<(usize, usize, DVec3, DVec3)> = ring_edges.iter().map(|&k| &edges[k]).filter(|e| everyone.contains(&e.a)).map(|e| (body_of(e.a), body_of(e.b), e.pivot, e.axis)).filter(|j| j.0 != j.1).collect();
-            let drives: Vec<usize> = (0..joints.len()).filter(|&k| joints[k].0 == 0 || joints[k].1 == 0).collect();
-            links.push((bodies, joints, drives));
+            // rings that only meet at the held body are separate mechanisms (the front and
+            // back wheels of a toy each work their own leg): split them apart
+            let nb = bodies.len();
+            let mut part: Vec<usize> = (0..nb).collect();
+            for j in &joints {
+                if j.0 != 0 && j.1 != 0 {
+                    let (x, y) = (top(&mut part, j.0), top(&mut part, j.1));
+                    part[x] = y;
+                }
+            }
+            let mut parts: Vec<usize> = (1..nb).map(|b| top(&mut part, b)).collect();
+            parts.sort_unstable();
+            parts.dedup();
+            for pr in parts {
+                // this mechanism's bodies, renumbered with the held body first
+                let keep: Vec<usize> = std::iter::once(0).chain((1..nb).filter(|&b| top(&mut part, b) == pr)).collect();
+                if keep.len() < 3 {
+                    continue;
+                }
+                let renum = |b: usize| keep.iter().position(|k| *k == b);
+                let sub_joints: Vec<(usize, usize, DVec3, DVec3)> = joints.iter().filter_map(|j| Some((renum(j.0)?, renum(j.1)?, j.2, j.3))).collect();
+                let drives: Vec<usize> = (0..sub_joints.len()).filter(|&k| sub_joints[k].0 == 0 || sub_joints[k].1 == 0).collect();
+                links.push((keep.iter().map(|&b| bodies[b].clone()).collect(), sub_joints, drives));
+            }
         }
         for (i, dirs) in slides.iter().enumerate() {
             for (d, _) in dirs {
@@ -1546,6 +1568,9 @@ pub fn run(input: Input, progress: &Progress) -> Report {
                 let big = |b: &Vec<usize>| b.iter().copied().max_by(|x, y| pieces[*x].volume.total_cmp(&pieces[*y].volume)).unwrap();
                 let lead = big(&link.bodies[link.driver]);
                 let (_, _, pivot, axis) = joints[d];
+                // the other pieces that really do move as it turns
+                let moves = |m: usize| frames.iter().any(|f| f.poses.iter().any(|p| p.0 == m && !p.1.abs_diff_eq(DMat4::IDENTITY, 1e-6)));
+                let driven: Vec<usize> = link.bodies.iter().enumerate().filter(|(b, _)| *b != 0 && *b != link.driver).flat_map(|(_, m)| m.iter().copied()).filter(|&m| moves(m)).collect();
                 Some(Motion {
                     piece: lead,
                     partner: Some(big(&link.bodies[0])),
@@ -1561,7 +1586,7 @@ pub fn run(input: Input, progress: &Progress) -> Report {
                     lock_hi: up.locked && !full,
                     frames,
                     carried: link.bodies[link.driver].iter().copied().filter(|&m| m != lead).collect(),
-                    driven: link.bodies.iter().enumerate().filter(|(b, _)| *b != 0 && *b != link.driver).flat_map(|(_, m)| m.iter().copied()).collect(),
+                    driven,
                 })
             })
             .collect();

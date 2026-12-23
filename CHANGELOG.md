@@ -2,6 +2,30 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.35.0 — 2026-12-23
+- **Push toys.** A toy that stands on four wheels and moves as you push it along.
+  - **File > New from template > Push toy: four legs** and **Push toy: legs and wings.**
+    Each wheel has a crank pin that works a leg through a rod. In the winged one the back
+    wheels flap a wing on each side instead of a back leg.
+  - It is made as **two flat halves**, a left side and a right side, each with its two
+    wheels, rods and limbs on the outer face. Each half prints flat with its pegs up and
+    needs no support. Glue the halves back to back on the two dowels and it stands up.
+  - RoboForge works out where every pivot goes: the wheels can turn all the way round, the
+    feet swing just clear of the floor, and nothing crosses anything else. The cranks start
+    out of step so the legs don't all move together.
+  - **Try it** shows each wheel working its own leg or wing (four moving parts).
+  - **Ask the AI helper** for "a push toy with four legs" or "a toy on wheels that flaps its
+    wings" and it builds one and tries it.
+- **Crank wheel** has a new rim setting: **Groove for a rubber band.** Push-toy wheels use
+  it. Stretch a rubber band round each wheel so it grips the floor and turns instead of
+  sliding.
+- **Try it > Lay the parts flat to print**: takes a put-together mechanism apart, with every
+  part flat on the plate and spread out. Ctrl+Z puts it back together.
+- Try it now treats mechanisms that only share a body (a toy's front and back wheels) as
+  separate moving parts, and lists only the pieces that really move.
+- Not yet: the body is a plain plate, not an animal shape; you can add simple shapes to it
+  and group them. And Try it shows the two halves lying flat, not the toy standing up.
+
 ## 1.34.1 — 2026-12-23
 - **Try it: Play now keeps playing.** It was stopping after one step, so you had to keep
   clicking. (The slider beside it rounds the number it shows, and Try it mistook that for

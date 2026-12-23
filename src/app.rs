@@ -10157,6 +10157,10 @@ impl App {
                 ui.ctx().copy_text(r.lines().join("\n"));
             }
         });
+        let mut flat = false;
+        if !r.motions.is_empty() && ui.button("Lay the parts flat to print").on_hover_text("Takes the mechanism apart: every part flat on the plate, spread out, ready to print. Ctrl+Z puts it back together.").clicked() {
+            flat = true;
+        }
         // ----- apply what was clicked
         if let Some(t) = self.tryit.as_mut() {
             if (t.q - q).abs() > 1e-9 {
@@ -10173,8 +10177,14 @@ impl App {
         if let Some(c) = show_close {
             self.tryit_show_close(c);
         }
-        if leave {
+        if leave || flat {
             self.leave_tryit();
+        }
+        if flat {
+            crate::mechanism::lay_flat(&mut self.doc, &mut self.cache);
+            self.selection.clear();
+            self.touch();
+            self.status = "Parts laid flat to print. Ctrl+Z puts the mechanism back together.".into();
         }
     }
 }

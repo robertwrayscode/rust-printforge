@@ -4,7 +4,7 @@ use crate::scene::{Document, Kind, Object};
 use crate::shapes::Shape;
 use glam::DVec3;
 
-pub const TEMPLATES: [(&str, &str); 7] = [
+pub const TEMPLATES: [(&str, &str); 9] = [
     ("Holiday ornaments ×6", "Six flat ornaments with names, two colours each"),
     ("Gridfinity drawer", "A 3×2 baseplate and bins to fill it"),
     ("Home-lab rack starter", "10-inch keystone and vented panels, plus labels"),
@@ -12,6 +12,8 @@ pub const TEMPLATES: [(&str, &str); 7] = [
     ("Desk set", "Tablet stand, headphone hanger, coasters and cable clips"),
     ("Crank and rod (to try)", "Plate 1: a wheel, a rod and their caps put together, to watch with Try it. Plate 2: the same parts laid flat to print"),
     ("Crank and lever (to try)", "A wheel that rocks a lever through a rod: the start of a walking leg or a flapping wing. Plate 1 is put together for Try it; plate 2 is laid flat to print"),
+    ("Push toy: four legs (to try)", "A toy that stands on four wheels. Push it along and each wheel swings a leg. It prints as two flat halves that glue back to back. Plate 1 to try, plate 2 to print"),
+    ("Push toy: legs and wings (to try)", "The same toy with the back wheels flapping a wing on each side instead of a back leg. Plate 1 to try, plate 2 to print"),
 ];
 
 fn extra(key: &str, p: Vec<f64>, text: &str) -> Shape {
@@ -216,6 +218,19 @@ pub fn build(i: usize) -> Document {
             for _ in 0..4 {
                 l.place(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), WHITE);
             }
+            doc.switch_plate(0);
+        }
+        7 | 8 => {
+            // a push toy from the kit: two halves, each with two wheels that work a leg or a wing
+            use crate::mechanism::{lay_flat, PushToy, Rear};
+            let toy = PushToy { rear: if i == 8 { Rear::Wing } else { Rear::Leg }, ..Default::default() };
+            let mut cache = crate::scene::MeshCache::default();
+            let _ = toy.build(&mut doc, &mut cache);
+            // plate 2: the same parts taken apart and laid flat, ready to print
+            doc.add_plate();
+            doc.switch_plate(1);
+            let _ = toy.build(&mut doc, &mut cache);
+            lay_flat(&mut doc, &mut cache);
             doc.switch_plate(0);
         }
         _ => {

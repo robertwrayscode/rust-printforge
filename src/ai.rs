@@ -207,6 +207,11 @@ Moving mechanisms:
   style "rocker": the lever is pinned at one end and rocks. "arm": pinned at one end and pushed in the middle, so its far end swings twice as far (use this for arms, wings and legs). "seesaw": pinned in the middle, so the far end goes the opposite way.
   It makes a flat base with the wheel, rod and lever on it, put together the way it works, not laid out for printing. pos is the middle of the base. All sizes are in mm; leave out any you don't care about.
   Later actions in the same answer can refer to its parts as "m1.base", "m1.wheel", "m1.rod" and "m1.lever" (to rename or recolour them).
+- For a TOY THAT ROLLS ALONG and moves its legs or wings as it goes (a push toy, a pull-along animal, a walking or trotting creature, something with flapping wings on wheels), use:
+  {{"op":"mechanism","id":"t1","kind":"push_toy","pos":[x,y],"wheel":50,"throw":10,"rear":"leg","colors":{{"body":0,"wheel":1,"rod":3,"leg":2}}}}
+  It stands on four wheels. Each front wheel swings a front leg as it rolls. "rear":"leg" gives back legs too (four legs that trot); "rear":"wing" gives a flapping wing on each side instead of back legs. wheel = wheel diameter (40 to 80); throw = how far the legs and wings are swung (8 to about a quarter of the wheel).
+  RoboForge makes it as two flat halves (left and right), put together, which the user glues back to back. Its body halves can be referred to as "t1.body_left" and "t1.body_right".
+  A horse, unicorn, dog, dragon or bird "that walks" or "that flaps" is this toy: use "rear":"wing" when it has wings. You cannot sculpt the animal's shape; say so briefly in "say" and offer to add simple decorations (a head, a tail, a horn) grouped onto the body halves afterwards.
 - Never add "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
 - When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit > Arrange all on plate.
@@ -442,6 +447,46 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                     }
                 }
             }
+            "mechanism" if matches!(a["kind"].as_str().unwrap_or("").to_ascii_lowercase().replace([' ', '-'], "_").as_str(), "push_toy" | "toy" | "walker" | "pull_toy") => {
+                use crate::mechanism::{PushToy, Rear};
+                let mut spec = PushToy::default();
+                let num = |k: &str, d: f64| a[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
+                spec.wheel = num("wheel", spec.wheel);
+                spec.throw = num("throw", spec.throw);
+                spec.pin = num("pin", spec.pin);
+                if a["rear"].as_str().unwrap_or("").to_ascii_lowercase().starts_with("wing") || a["wings"].as_bool() == Some(true) {
+                    spec.rear = Rear::Wing;
+                }
+                if let Some(p) = a["pos"].as_array().filter(|p| p.len() >= 2) {
+                    if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+                        spec.at = glam::DVec2::new(x, y);
+                    }
+                }
+                for (k, keys) in [["body", "base"], ["wheel", "wheels"], ["rod", "rods"], ["leg", "legs"], ["caps", "cap"], ["peg", "pegs"]].iter().enumerate() {
+                    if let Some(c) = keys.iter().find_map(|key| colour(&a["colors"][*key], &doc.filaments)) {
+                        spec.colors[k] = c;
+                    }
+                }
+                match spec.build(doc, cache) {
+                    Ok(b) => {
+                        if let Some(k) = a["id"].as_str() {
+                            ids.insert(format!("{k}.body_left"), b.bodies[0]);
+                            ids.insert(format!("{k}.body_right"), b.bodies[1]);
+                        }
+                        changed.extend(b.bodies);
+                        changed.extend(&b.wheels);
+                        changed.extend(&b.rods);
+                        changed.extend(&b.levers);
+                        changed.extend(&b.small);
+                        notes.extend(b.notes);
+                        let wings = b.wing_swing.map(|w| format!(" and the wings flap through about {w:.0}°")).unwrap_or_default();
+                        notes.push(format!("Standing up it is about {:.0} mm long and {:.0} mm tall. The legs swing through about {:.0}°{wings}.", b.length, b.height, b.leg_swing));
+                        notes.push("It is in two halves, lying flat with their outer faces up. To print: open Try it and click \"Lay the parts flat to print\". To build: push the parts onto their pins, put a rubber band round each wheel, then glue the two halves back to back on the two dowels.".into());
+                        mechanisms += 1;
+                    }
+                    Err(e) => problems.push(format!("the toy: {e}")),
+                }
+            }
             "mechanism" => {
                 use crate::mechanism::{CrankLever, Lever};
                 let mut spec = CrankLever::default();
@@ -553,7 +598,16 @@ mod tests {
         assert!(r.problems.iter().any(|p| p.contains("throw")), "{:?}", r.problems);
         assert_eq!(doc.objects.len(), before);
         let p = system_prompt(&doc, &[]);
-        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Crank wheel\""));
+        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
+        // a push toy with wings, asked for the way the prompt describes
+        let mut doc = Document::default();
+        let r = apply(&json!({"say":"A winged pony.","actions":[{"op":"mechanism","id":"t1","kind":"push_toy","rear":"wing","colors":{"body":"white","leg":"red"}},{"op":"modify","target":"t1.body_left","name":"Pony (left half)"}]}), &mut doc, &mut cache);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.mechanisms, 1);
+        assert!(doc.objects.iter().any(|o| o.name == "Pony (left half)"));
+        assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wing")).count(), 2);
+        assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wheel")).count(), 4);
+        assert!(r.notes.iter().any(|n| n.contains("wings flap")), "{:?}", r.notes);
     }
 
     #[test]

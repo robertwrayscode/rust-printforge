@@ -98,6 +98,8 @@ own settings in the Inspector:
   them put together (plate 1, to watch with Try it) and laid out to print (plate 2). *Crank and lever*
   is the kit as a working four-bar linkage: a wheel rocking a lever. The AI helper builds these
   on request ("a wheel that flaps a wing") and runs Try it on the result.
+- **Push toys:** a toy on four wheels whose legs (or wings) move as it's pushed along, made as
+  two flat halves that glue back to back. Two templates, or ask the AI helper.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its
