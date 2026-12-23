@@ -30,6 +30,11 @@ fn spread(lash: f64) -> f64 {
     lash / (2.0 * 20f64.to_radians().tan())
 }
 
+/// How much to add between two gears' posts so the teeth run freely in the print.
+pub fn play_between_posts() -> f64 {
+    spread((crate::parts::pip_gap() * 0.8).clamp(0.15, 0.4))
+}
+
 /// The tooth counts (small, big) for each step, and the ratio they really make.
 pub fn choose_teeth(ratio: f64) -> (Vec<(u32, u32)>, f64) {
     if ratio < 1.0 + 1e-9 {
@@ -127,7 +132,7 @@ impl GearTrain {
             notes.push(format!("No whole numbers of teeth make exactly {} to 1 here, so this is {ratio:.3} to 1.", plain(want)));
         }
         let pin = self.pin.clamp(4.0, 6.0);
-        let apart = spread((crate::parts::pip_gap() * 0.8).clamp(0.15, 0.4));
+        let apart = play_between_posts();
         let far = |m: f64| teeth.iter().map(|(s, b)| m * (s + b) as f64 / 2.0 + apart).collect::<Vec<f64>>();
         let across = |m: f64| far(m).iter().sum::<f64>() + m * (teeth[0].0 + teeth[teeth.len() - 1].1 + 4) as f64 / 2.0;
         let biggest = |m: f64| teeth.iter().map(|t| m * (t.1 + 2) as f64).fold(0.0, f64::max);
@@ -213,9 +218,9 @@ impl GearTrain {
     }
 }
 
-/// Is there a gear from a gear train in the design?
+/// Is there a gear from a gear train or a clock in the design?
 pub fn has_gears(doc: &Document) -> bool {
-    doc.objects.iter().any(|o| matches!(&o.kind, Kind::Shape(Shape::Extra { key, .. }) if key == "step_gear"))
+    doc.objects.iter().any(|o| matches!(&o.kind, Kind::Shape(Shape::Extra { key, .. }) if key == "step_gear" || key.starts_with("clock_")))
 }
 
 #[cfg(test)]

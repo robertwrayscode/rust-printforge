@@ -477,6 +477,22 @@ pub const SECTIONS: &[Section] = &[
                 keywords: "gear gears gearbox gear train step down reduction ratio slow speed torque teeth clock hands",
             },
             Feature {
+                title: "Clock hands",
+                what: "A clock face with an hour hand and a minute hand on one centre, and the gears behind it. Push the minute hand round and the hour hand follows, one hour for each turn. You turn it by hand: it doesn't run by itself yet.",
+                steps: &[
+                    "File > New from template > Clock hands. The open face lets you see the gears.",
+                    "Click Try it, then drag the minute hand round.",
+                    "Or ask the AI helper: \"make a clock with a blue face showing 3:30\". A solid face hides the gears.",
+                    "Plate 2 has every part laid flat to print, with no supports.",
+                    "To put it together: minute gear on the middle pin, side gear on its peg with a cap, then the hour gear over the minute gear's rod, with the flat sides of both lined up.",
+                    "Next the face on its four posts with caps, the hour hand, the minute hand, and the last cap. Point both hands at 12 as you push them on.",
+                ],
+                tip: "The holes in the hands have flat sides so they can't slip round. If a hand is loose, add a drop of glue.",
+                go: Go::Library("Moving"),
+                clip: None,
+                keywords: "clock hands hour minute face dial time gears watch telling time teach",
+            },
+            Feature {
                 title: "Mechanism kit (cranks and link bars)",
                 what: "Four parts that fit each other, for making things that move: a Crank wheel (a wheel with an off-centre pin), Link bars (rods and levers), Pivot pegs (a pin to turn on) and Push caps (to keep parts on). A turning wheel pushes a link back and forth, which is how toy legs walk and wings flap.",
                 steps: &[

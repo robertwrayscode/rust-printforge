@@ -761,6 +761,11 @@ fn moved_bounds(p: &Piece, pose: &DMat4) -> Aabb {
     if pose.abs_diff_eq(DMat4::IDENTITY, 1e-12) { p.bounds } else { xform_box(&p.bounds, pose) }
 }
 
+/// Do two joints turn about the same line?
+fn same_line(p1: DVec3, a1: DVec3, p2: DVec3, a2: DVec3) -> bool {
+    a1.dot(a2).abs() > 0.999 && (p2 - p1).cross(a1).length() < 0.5
+}
+
 /// The pieces as they are part-way through a motion.
 struct Sim<'a> {
     pieces: &'a [Piece],
@@ -824,6 +829,26 @@ impl<'a> Sim<'a> {
         Some(seen)
     }
 
+    /// The pieces that go round with `i` as it turns on a joint. Anything `i` only carries on
+    /// the very same line (a sleeve round a rod, one clock hand round the other's) is free to
+    /// stay where it is while `i` turns inside it.
+    fn turning_with(&self, i: usize, pivot: DVec3, axis: DVec3) -> Vec<usize> {
+        let mut seen = vec![i];
+        let mut k = 0;
+        while k < seen.len() {
+            let x = seen[k];
+            k += 1;
+            let joints = self.edges.iter().filter(|e| !same_line(e.pivot, e.axis, pivot, axis)).map(|e| (e.a, e.b));
+            for (a, b) in joints.chain(self.fixed.iter().copied()) {
+                let y = if a == x { b } else if b == x { a } else { continue };
+                if !seen.contains(&y) {
+                    seen.push(y);
+                }
+            }
+        }
+        seen
+    }
+
     fn place(&mut self, lead: usize, members: &[usize], joint: Joint, q: f64) {
         let pose = joint.at(q);
         for &m in members {
@@ -866,7 +891,7 @@ impl<'a> Sim<'a> {
                         if self.group[other].is_some() {
                             continue;
                         }
-                        if let Some(side) = self.side(j, other) {
+                        if let Some(side) = self.side(j, other).map(|_| self.turning_with(j, e.pivot, e.axis)) {
                             if side.iter().all(|&s| self.group[s].is_none()) {
                                 ways.push((j, side, Joint::Turn { pivot: e.pivot, axis: e.axis }, 0.0));
                             }
@@ -1330,11 +1355,12 @@ pub fn run(input: Input, progress: &Progress) -> Report {
             let mut out = vec![];
             for (pivot, axis, cover, clear) in bearings(p, q) {
                 let jt = Joint::Turn { pivot, axis };
+                let snug = p.object != q.object && clear < 0.75 * input.stuck_gap;
                 let turns = |sign: f64| (1..=3).all(|k| !hit(p, &jt.at(sign * k as f64), q, &DMat4::IDENTITY, None));
-                if turns(1.0) || turns(-1.0) {
-                    // separate parts pushed on this tightly (a cap on a pin) don't turn: they stay together
-                    let fixed = p.object != q.object && clear < 0.75 * input.stuck_gap;
-                    out.push(Edge { a: i, b: j, pivot, axis, cover, fixed });
+                // separate parts pushed on this tightly (a cap on a pin, or a clock hand on its flat
+                // sides) don't turn: they stay together
+                if snug || turns(1.0) || turns(-1.0) {
+                    out.push(Edge { a: i, b: j, pivot, axis, cover, fixed: snug });
                 }
             }
             out
@@ -1453,6 +1479,7 @@ pub fn run(input: Input, progress: &Progress) -> Report {
                     continue;
                 }
             };
+            let members: Vec<usize> = sim.turning_with(lead, e.pivot, e.axis).into_iter().filter(|m| members.contains(m)).collect();
             jobs.push(Job { lead, partner: Some(partner), members, joint: Joint::Turn { pivot: e.pivot, axis: e.axis } });
         }
         // ----- linkages: group the ring joints, weld on whatever hangs off each piece
@@ -1641,6 +1668,9 @@ pub fn run(input: Input, progress: &Progress) -> Report {
     let keep: Vec<bool> = motions.iter().map(|m| !m.joint.is_turn() || m.partner.is_none() || m.full || m.hi - m.lo >= (0.3 * best(m, &motions)).max(15.0)).collect();
     let mut k = keep.iter();
     motions.retain(|_| *k.next().unwrap());
+    // everything going round together with nothing moving past anything else isn't a moving
+    // part: that's just the whole thing being turned
+    motions.retain(|m| m.driven.is_empty() || 1 + m.carried.len() + m.driven.len() < pieces.len() || !m.driven.iter().all(|&d| m.turns_of(d).is_some_and(|t| (t - 1.0).abs() < 0.02)));
     motions.sort_by_key(|m| (m.piece, !m.joint.is_turn()));
     report.motions = motions;
     report.pieces = pieces;
@@ -1725,7 +1755,7 @@ impl Report {
         if !m.driven.is_empty() {
             t += &format!(" It moves {} as it goes.", names(self, &m.driven));
             // gears: how far each one gets round for one turn of this one
-            let shares: Vec<String> = m.driven.iter().filter_map(|&d| {
+            let shares: Vec<String> = m.driven.iter().filter(|&&d| self.pieces[d].name != "Push cap").filter_map(|&d| {
                 let s = m.turns_of(d)?;
                 let way = if s > 0.0 { "the same way" } else { "the other way" };
                 let much = if s.abs() < 0.97 { format!("1/{} of a turn", crate::gears::plain((10.0 / s.abs()).round() / 10.0)) } else { format!("{} turns", crate::gears::plain((10.0 * s.abs()).round() / 10.0)) };

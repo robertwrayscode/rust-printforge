@@ -84,6 +84,10 @@ pub const EXTRAS: &[Extra] = &[
     Extra { key: "pivot_peg", name: "Pivot peg", category: "Moving parts", params: &[num("pin (mm)", 3.0, 8.0, 5.0), num("holds thickness (mm)", 3.0, 20.0, 6.0)], text: None, help: "A pin on a flat foot. Stand it on your body part where something should turn and Group the two. 6 mm holds a Crank wheel, 4 mm holds a Link bar. A Push cap on the tip keeps the part on." },
     Extra { key: "push_cap", name: "Push cap", category: "Moving parts", params: &[num("pin (mm)", 3.0, 8.0, 5.0)], text: None, help: "Pushes onto the narrow tip of a Pivot peg or a Crank wheel's pin so the part can't slide off. Add a drop of glue if it's loose." },
     Extra { key: "step_gear", name: "Step gear", category: "Moving parts", params: &[int("teeth", 12.0, 80.0, 45.0), int("small gear on top: teeth (0 = none)", 0.0, 40.0, 15.0), num("tooth size", 1.0, 3.0, 1.5), num("pin (mm)", 3.0, 8.0, 5.0), num("thickness (mm)", 4.0, 20.0, 6.0), num("small gear height (mm)", 4.0, 20.0, 7.0), choice("arrow", &["None", "Arrow"], 0.0), colour("arrow colour", 0.0), num("turn small gear (°)", -30.0, 30.0, 0.0)], text: None, help: "A gear that turns on a Pivot peg, with a smaller gear on its back to drive the next one. Gears mesh when their tooth size is the same. Put the pegs (teeth + teeth) x tooth size / 2 apart, plus 0.3 mm. For a whole set with the right spacing, use File > New from template > Step-down gears, or ask the AI helper for a ratio." },
+    Extra { key: "clock_face", name: "Clock face", category: "Moving parts", params: &[num("across (mm)", 150.0, 170.0, 150.0), choice("middle", &["Open", "Solid"], 0.0), colour("number colour", 1.0)], text: None, help: "A clock face with raised numbers, held on four posts by Push caps. Open shows the gears behind it. For a whole working set, use File > New from template > Clock hands." },
+    Extra { key: "clock_hand", name: "Clock hand", category: "Moving parts", params: &[choice("hand", &["Hour", "Minute"], 0.0), num("length (mm)", 25.0, 80.0, 42.0)], text: None, help: "Pushes onto the Clock hour gear's sleeve or the Clock minute gear's rod. The hole has two flat sides so the hand can't slip round." },
+    Extra { key: "clock_minute_gear", name: "Clock minute gear", category: "Moving parts", params: &[num("tooth size", 1.0, 1.2, 1.0)], text: None, help: "20 teeth, with a rod up the middle that carries the minute hand. It turns a Step gear (60 teeth with 16 on top), which turns the Clock hour gear." },
+    Extra { key: "clock_hour_gear", name: "Clock hour gear", category: "Moving parts", params: &[num("tooth size", 1.0, 1.2, 1.0)], text: None, help: "64 teeth, with a sleeve that fits round the Clock minute gear's rod and carries the hour hand. It goes round once for 12 turns of the minute gear." },
     // ---- signs
     Extra { key: "name_plate", name: "Name plate / sign", category: "Signs & labels", params: &[num("width (mm)", 60.0, 250.0, 140.0), num("height (mm)", 25.0, 90.0, 45.0), colour("text colour", 1.0), choice("mounting", &["None", "Two screws"], 1.0)], text: Some("Robert Wray"), help: "Raised border and text in a second colour." },
     Extra { key: "bin_label", name: "Clip-on bin label", category: "Signs & labels", params: &[num("width (mm)", 20.0, 80.0, 38.0), num("wall (mm)", 0.8, 3.0, 1.2), colour("text colour", 1.0)], text: Some("SCREWS"), help: "Clips over a bin or box wall: set 'wall' to the wall thickness. Prints standing up, as shown." },
@@ -136,6 +140,10 @@ pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
         "pivot_peg" => pivot_peg(v[0], v[1]),
         "push_cap" => push_cap(v[0]),
         "step_gear" => step_gear(&v),
+        "clock_face" => clock_face(v[0], v[1] < 0.5, v[2] as u8),
+        "clock_hand" => clock_hand(v[0] > 0.5, v[1]),
+        "clock_minute_gear" => clock_minute_gear(v[0]),
+        "clock_hour_gear" => clock_hour_gear(v[0]),
         "name_plate" => name_plate(v[0], v[1], v[2] as u8, v[3] > 0.5, text),
         "bin_label" => bin_label(v[0], v[1], v[2] as u8, text),
         "braille" => braille(text, v[0] as u8),
@@ -1196,6 +1204,122 @@ fn step_gear(v: &[f64]) -> Mesh {
 /// number of teeth is odd: this is where that middle is, measured from the axle.
 pub fn step_gear_middle(p: &[f64]) -> DVec2 {
     step_gear(&values("step_gear", p)).bounds().center().truncate()
+}
+
+// ---- clock hands: see clock.rs for how these go together
+
+pub const CLOCK_HAND_T: f64 = 3.0;
+pub const FACE_T: f64 = 3.0;
+/// How far the middle pin goes up into the minute gear.
+pub const CLOCK_SEAT: f64 = 6.0;
+/// Hour gear: height of the wide part that stops just under the face, then of the seat for the hand.
+pub const CLOCK_HUB: f64 = 10.3;
+pub const CLOCK_HOUR: f64 = 15.5;
+/// Minute gear: height of the seat for the hand, 1 mm above the hour hand.
+pub const CLOCK_MINUTE: f64 = 7.0 + CLOCK_HOUR + CLOCK_HAND_T + 1.0;
+const MINUTE_ROD: f64 = 8.0;
+const HOUR_SLEEVE: f64 = 14.0;
+
+/// Where the posts that hold the face stand: this far across and this far up from the middle.
+pub fn clock_post(size: f64) -> f64 {
+    size / 150.0 * 62.0 / 2f64.sqrt()
+}
+
+/// What to cut off a round rod to give it two flat sides, left and right, for a hand to push
+/// onto. (`loose` makes the same shape a little bigger, for the hole in the hand.)
+fn key_flats(d: f64, z0: f64, z1: f64, loose: f64) -> Vec<Mesh> {
+    let flat = d / 2.0 - 0.9 + loose;
+    vec![cube(DVec3::new(flat, -d, z0), DVec3::new(2.0 * d, d, z1)), cube(DVec3::new(-2.0 * d, -d, z0), DVec3::new(-flat, d, z1))]
+}
+
+fn clock_teeth(teeth: u32, m: f64, turn: f64) -> Mesh {
+    let r = DVec2::from_angle(turn.to_radians());
+    prism2d(crate::parts::gear_outline(teeth, 20.0).into_iter().map(|p| r.rotate(p * m * (teeth + 2) as f64)).collect(), 0.0, 6.0)
+}
+
+fn clock_minute_gear(m: f64) -> Mesh {
+    let pin = 5.0;
+    let top = CLOCK_MINUTE + CLOCK_HAND_T + 0.2;
+    let hole = pin / 2.0 + crate::parts::pip_gap();
+    let solids = vec![
+        clock_teeth(20, m, 0.0),
+        cyl_z(0.0, 0.0, 5.5, 5.99, 6.7, 48), // the hour gear rests on this
+        cut(cyl_z(0.0, 0.0, MINUTE_ROD / 2.0, 5.99, top, 48), key_flats(MINUTE_ROD, CLOCK_MINUTE, top + 1.0, 0.0)),
+        cyl_z(0.0, 0.0, tip_r(pin), top - 0.01, top + CAP_T, 32),
+    ];
+    // the hole for the middle pin ends in a cone, so it prints without support
+    let deep = CLOCK_SEAT + 0.5;
+    cut(union(solids), vec![rev(&[(0.0, -1.0), (hole, -1.0), (hole, deep), (0.0, deep + hole)], 48)])
+}
+
+fn clock_hour_gear(m: f64) -> Mesh {
+    let solids = vec![
+        clock_teeth(64, m, 180.0 / 64.0),
+        cyl_z(0.0, 0.0, 9.5, 5.99, CLOCK_HUB, 64),
+        cut(cyl_z(0.0, 0.0, HOUR_SLEEVE / 2.0, CLOCK_HUB - 0.01, CLOCK_HOUR + CLOCK_HAND_T, 64), key_flats(HOUR_SLEEVE, CLOCK_HOUR, CLOCK_HOUR + CLOCK_HAND_T + 1.0, 0.0)),
+    ];
+    let mut holes = vec![cyl_z(0.0, 0.0, MINUTE_ROD / 2.0 + crate::parts::pip_gap(), -1.0, CLOCK_HOUR + 10.0, 48)];
+    for i in 0..6 {
+        let c = DVec2::from_angle(TAU * i as f64 / 6.0) * (19.0 * m);
+        holes.push(cyl_z(c.x, c.y, 6.5 * m, -1.0, 7.0, 40));
+    }
+    cut(union(solids), holes)
+}
+
+fn clock_hand(minute: bool, len: f64) -> Mesh {
+    let press = crate::settings::fit_gap().unwrap_or(0.2).clamp(0.05, 0.4) * 0.5;
+    let (rod, hub, w) = if minute { (MINUTE_ROD, 7.5, 3.0) } else { (HOUR_SLEEVE, 10.5, 4.5) };
+    let t = CLOCK_HAND_T;
+    let mut solids = vec![
+        cyl_z(0.0, 0.0, hub, 0.0, t, 64),
+        // widest two thirds of the way along, then in to a blunt tip
+        prism2d(poly(&[(-w * 0.7, 0.0), (w * 0.7, 0.0), (w, len * 0.65), (0.8, len), (-0.8, len), (-w, len * 0.65)]), 0.0, t),
+    ];
+    if minute {
+        // a round tail, to push it round by
+        solids.push(prism2d(rect2d(-w * 0.7, -14.0, w * 0.7, 0.0), 0.0, t));
+        solids.push(cyl_z(0.0, -14.0, 4.0, 0.0, t, 40));
+    }
+    cut(union(solids), vec![cut(cyl_z(0.0, 0.0, rod / 2.0 + press, -1.0, t + 1.0, if minute { 48 } else { 64 }), key_flats(rod, -2.0, t + 2.0, press))])
+}
+
+/// Where the middle of a hand's outline is, measured from the hole it turns on.
+pub fn clock_hand_middle(p: &[f64]) -> DVec2 {
+    let v = values("clock_hand", p);
+    clock_hand(v[0] > 0.5, v[1]).bounds().center().truncate()
+}
+
+fn clock_face(size: f64, open: bool, col: u8) -> Mesh {
+    let k = size / 150.0;
+    let r = size / 2.0;
+    let t = FACE_T;
+    let mut holes = vec![cyl_z(0.0, 0.0, HOUR_SLEEVE / 2.0 + 0.5, -1.0, t + 1.0, 64)];
+    let post = clock_post(size);
+    for (x, y) in [(post, post), (-post, post), (-post, -post), (post, -post)] {
+        holes.push(cyl_z(x, y, 2.5 + crate::parts::pip_gap(), -1.0, t + 1.0, 40));
+    }
+    if open {
+        // four windows, leaving an X that runs out to the posts
+        let ring = cut(cyl_z(0.0, 0.0, 47.0 * k, -1.0, t + 1.0, 120), vec![cyl_z(0.0, 0.0, 15.0, -2.0, t + 2.0, 64)]);
+        let arms = [45.0f64, 135.0].map(|a| {
+            let q = DVec2::from_angle(a.to_radians());
+            prism2d(rect2d(-r, -5.0, r, 5.0).into_iter().map(|p| q.rotate(p)).collect(), -2.0, t + 2.0)
+        });
+        holes.push(cut(ring, arms.to_vec()));
+    }
+    let mut solids = vec![cut(cyl_z(0.0, 0.0, r, 0.0, t, 180), holes)];
+    for i in 0..60 {
+        let hour = i % 5 == 0;
+        let q = DVec2::from_angle(PI / 2.0 - TAU * i as f64 / 60.0);
+        let (w, a) = if hour { (1.0, r - 6.0 * k) } else { (0.5, r - 4.5 * k) };
+        solids.push(coloured(prism2d(rect2d(a, -w, r - 2.0 * k, w).into_iter().map(|p| q.rotate(p)).collect(), t - 0.01, t + 0.8), col));
+        if hour {
+            let n = if i == 0 { 12 } else { i / 5 };
+            let at = q * (r - 17.0 * k);
+            solids.push(coloured(moved(text_solid(&n.to_string(), 12.0 * k, 0.0, t - 0.01, t + 0.8), at.extend(0.0)), col));
+        }
+    }
+    union(solids)
 }
 
 // ------------------------------------------------------------------ signs

@@ -894,7 +894,7 @@ pub fn lay_flat(doc: &mut Document, cache: &mut MeshCache) {
     let mut items = vec![];
     for id in ids {
         if let Some(o) = doc.find_mut(id) {
-            if matches!(&o.kind, Kind::Shape(Shape::Extra { key, .. }) if key == "link_bar" || key == "crank_wheel") {
+            if matches!(&o.kind, Kind::Shape(Shape::Extra { key, .. }) if key == "link_bar" || key == "crank_wheel" || key == "clock_hand") {
                 o.rot = DVec3::ZERO;
             }
         }

@@ -2,6 +2,20 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.38.0 — 2026-12-23
+- **Clock hands.** A clock face with an hour hand and a minute hand on one centre. Push the
+  minute hand round and the hour hand moves on one hour for each turn.
+  - **File > New from template > Clock hands (to try).** Plate 1 is put together for Try it,
+    plate 2 is laid flat to print, with no supports.
+  - **Ask the AI helper** for a clock: choose the colours, the time it shows, the size (150 to
+    170 mm) and whether the face is open, to show the gears, or solid.
+  - The hands push on over flat sides so they can't slip round.
+- **Clock face, Clock hand, Clock minute gear and Clock hour gear** are new parts in the
+  mechanism kit.
+- **Try it** now knows that a sleeve round a rod can stay still, or turn at its own speed, while
+  the rod turns inside it.
+- Not yet: a clock that runs by itself. That still needs a weight or spring and a ticking part.
+
 ## 1.37.0 — 2026-12-23
 - **Step-down gears.** A set of gears on a base: twist the first one several times and the last
   one goes round once.

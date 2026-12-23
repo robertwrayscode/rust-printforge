@@ -105,6 +105,8 @@ own settings in the Inspector:
 - **Step-down gears:** ask for a ratio from 1 to 100 and get a set of gears on a base, with the
   teeth, spacing and stacking worked out. Try it shows how far each gear goes. One template
   (12 to 1, like a clock's hands), or ask the AI helper for any other ratio.
+- **Clock hands:** a clock face with an hour and a minute hand on one centre and the 12 to 1 gears
+  behind it. Push the minute hand and the hour hand follows. One template, or ask the AI helper.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its

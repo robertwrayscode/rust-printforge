@@ -215,12 +215,15 @@ Moving mechanisms:
   {{"op":"mechanism","id":"t1","kind":"push_toy","look":"unicorn","rear":"wing","colors":{{"body":0,"wheel":1,"rod":0,"leg":3,"wing":2,"mane":3,"horn":4}}}}
   "mane" colours the mane and the tail; "horn" colours the horn and the hooves. Its wheels can be 44 to 52 mm; leave out "wheel" and "throw" unless the user asks for a size, and leave out "pos" (it fills most of the plate). Never add your own head, horn, mane, tail, legs or wings to it: they are already there.
   Any other horse, dog, dragon or bird "that walks" or "that flaps" is the plain toy: use "rear":"wing" when it has wings. You cannot sculpt those animals' shapes; say so briefly in "say" and offer to add simple decorations (a head, a tail) grouped onto the body halves afterwards.
-- For GEARS (a step-down or reduction gear set, a gearbox, "make it turn slower", a clock's hand gears, a speed-up gear set) use:
+- For GEARS (a step-down or reduction gear set, a gearbox, "make it turn slower", a speed-up gear set) use:
   {{"op":"mechanism","id":"g1","kind":"gears","ratio":12,"colors":{{"base":5,"first":2,"middle":3,"last":4,"arrow":0}}}}
   ratio = how many turns of the first gear make one turn of the last (1 to 100). RoboForge picks the tooth counts, spaces the posts and stacks the gears. The first gear is tall, to twist with the fingers; the last has an arrow so turns can be counted. Common ones: 12 = a clock's minute hand to its hour hand; 60 = seconds to minutes.
   Optional: "tooth" = tooth size, 1 to 3 (bigger is chunkier; 1.5 is normal). Leave out "pos": gears can fill most of the plate. Its parts are "g1.base", "g1.first", "g1.last", and "g1.gear2", "g1.gear3" for those between.
-  RoboForge can't make a clock that runs by itself yet (that needs a weight or spring and a ticking part). If asked for a clock, say so plainly and offer the 12 to 1 hand gears.
-- Never add "Step gear", "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
+- For a CLOCK or CLOCK HANDS use:
+  {{"op":"mechanism","id":"k1","kind":"clock_hands","time":"10:10","face":"open","colors":{{"base":3,"gears":4,"face":0,"numbers":1,"hands":2,"caps":1}}}}
+  A clock face with an hour hand and a minute hand on one centre and the 12 to 1 gears behind it. Pushing the minute hand round moves the hour hand. "face":"open" shows the gears, "solid" hides them. Optional: "size" = across the face, 150 to 170 mm. Leave out "pos". Its parts are "k1.base", "k1.face", "k1.hour_hand", "k1.minute_hand", "k1.minute_gear", "k1.side_gear", "k1.hour_gear".
+  It is turned by hand. RoboForge can't make a clock that runs by itself yet (that needs a weight or spring and a ticking part): if asked for a working clock, build this and say so plainly.
+- Never add "Step gear", "Clock face", "Clock hand", "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
 - When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit > Arrange all on plate.
 
@@ -285,6 +288,14 @@ fn colour(v: &Value, fils: &[Filament]) -> Option<u8> {
     let rgb = crate::materials::parse_hex(s).or_else(|| named_rgb(s))?;
     let d = |c: [u8; 3]| (0..3).map(|k| (c[k] as f64 - rgb[k] as f64).powi(2)).sum::<f64>();
     (0..fils.len()).min_by(|&a, &b| d(fils[a].color).total_cmp(&d(fils[b].color))).map(|i| i as u8)
+}
+
+/// A time on a clock: "10:10", "3:05 pm".
+fn clock_time(s: &str) -> Option<(u32, u32)> {
+    let s = s.to_ascii_lowercase().replace("am", "").replace("pm", "");
+    let (h, m) = s.trim().split_once(':')?;
+    let (h, m) = (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?);
+    (h <= 24 && m <= 59).then_some((h % 12, m))
 }
 
 /// A gear ratio: 12, "12", "12:1", "12 to 1" or "1:12".
@@ -526,6 +537,46 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                     Err(e) => problems.push(format!("the toy: {e}")),
                 }
             }
+            "mechanism" if a["kind"].as_str().unwrap_or("").to_ascii_lowercase().contains("clock") => {
+                let mut spec = crate::clock::ClockHands::default();
+                if let Some(v) = a["size"].as_f64().filter(|v| *v > 0.0) {
+                    spec.size = v;
+                }
+                if let Some(t) = a["time"].as_str() {
+                    match clock_time(t) {
+                        Some(t) => spec.time = t,
+                        None => notes.push("I couldn't read the time asked for, so the hands show 10:10.".into()),
+                    }
+                }
+                spec.open = !matches!(a["face"].as_str().unwrap_or("").to_ascii_lowercase().as_str(), "solid" | "closed" | "plain");
+                if let Some(p) = a["pos"].as_array().filter(|p| p.len() >= 2) {
+                    if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+                        spec.at = glam::DVec2::new(x, y);
+                    }
+                }
+                for (k, key) in ["base", "gears", "face", "numbers", "hands", "caps"].iter().enumerate() {
+                    if let Some(c) = colour(&a["colors"][*key], &doc.filaments) {
+                        spec.colors[k] = c;
+                    }
+                }
+                match spec.build(doc, cache) {
+                    Ok(b) => {
+                        let parts = [("base", b.base), ("face", b.face), ("hour_hand", b.hour_hand), ("minute_hand", b.minute_hand), ("minute_gear", b.minute_gear), ("side_gear", b.side_gear), ("hour_gear", b.hour_gear)];
+                        for (part, id) in parts {
+                            if let Some(k) = a["id"].as_str() {
+                                ids.insert(format!("{k}.{part}"), id);
+                            }
+                            changed.push(id);
+                        }
+                        changed.extend(&b.caps);
+                        notes.extend(b.notes);
+                        notes.push("To print: open Try it and click \"Lay the parts flat to print\".".into());
+                        notes.push(crate::clock::PUT_TOGETHER.into());
+                        mechanisms += 1;
+                    }
+                    Err(e) => problems.push(format!("the clock: {e}")),
+                }
+            }
             "mechanism" if a["kind"].as_str().unwrap_or("").to_ascii_lowercase().contains("gear") => {
                 let mut spec = crate::gears::GearTrain::default();
                 if !a["ratio"].is_null() {
@@ -678,7 +729,7 @@ mod tests {
         assert!(r.problems.iter().any(|p| p.contains("throw")), "{:?}", r.problems);
         assert_eq!(doc.objects.len(), before);
         let p = system_prompt(&doc, &[]);
-        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Step gear\", \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
+        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Step gear\", \"Clock face\", \"Clock hand\", \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
         // a push toy with wings, asked for the way the prompt describes
         let mut doc = Document::default();
         let r = apply(&json!({"say":"A winged pony.","actions":[{"op":"mechanism","id":"t1","kind":"push_toy","rear":"wing","colors":{"body":"white","leg":"red"}},{"op":"modify","target":"t1.body_left","name":"Pony (left half)"}]}), &mut doc, &mut cache);
@@ -689,6 +740,25 @@ mod tests {
         assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wheel")).count(), 4);
         assert!(r.notes.iter().any(|n| n.contains("wings flap")), "{:?}", r.notes);
         assert!(!doc.objects.iter().any(|o| o.name.contains("Unicorn")), "a plain toy stays plain");
+    }
+
+    #[test]
+    fn plan_builds_clock_hands() {
+        let p = system_prompt(&Document::default(), &[]);
+        let line = p.lines().find(|l| l.contains("\"kind\":\"clock_hands\"")).expect("the AI is told about clocks");
+        let shown: Value = serde_json::from_str(line.trim()).expect("the example is good JSON");
+        let (mut doc, mut cache) = (Document::default(), crate::scene::MeshCache::default());
+        let r = apply(&json!({"say":"A clock.","actions":[shown, {"op":"modify","target":"k1.hour_hand","name":"Short hand"}]}), &mut doc, &mut cache);
+        assert!(r.problems.is_empty() && r.mechanisms == 1, "{:?}", r.problems);
+        assert!(doc.objects.iter().any(|o| o.name == "Short hand") && doc.objects.iter().any(|o| o.name == "Clock face"));
+        assert!(r.notes.iter().any(|n| n.contains("doesn't run by itself")), "{:?}", r.notes);
+        for (t, want) in [("10:10", Some((10, 10))), ("3:05 PM", Some((3, 5))), ("12:00", Some((0, 0))), ("15:30", Some((3, 30))), ("noon", None), ("9:75", None)] {
+            assert_eq!(clock_time(t), want, "{t}");
+        }
+        // a daft size is put right, and said
+        let mut doc = Document::default();
+        let r = apply(&json!({"actions":[{"op":"mechanism","kind":"clock","size":600,"time":"whenever"}]}), &mut doc, &mut cache);
+        assert!(r.problems.is_empty() && r.notes.iter().any(|n| n.contains("170 mm")) && r.notes.iter().any(|n| n.contains("couldn't read the time")), "{:?}", r.notes);
     }
 
     #[test]
