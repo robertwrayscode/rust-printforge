@@ -14,7 +14,7 @@ pub const TEMPLATES: [(&str, &str); 10] = [
     ("Crank and lever (to try)", "A wheel that rocks a lever through a rod: the start of a walking leg or a flapping wing. Plate 1 is put together for Try it; plate 2 is laid flat to print"),
     ("Push toy: four legs (to try)", "A toy that stands on four wheels. Push it along and each wheel swings a leg. It prints as two flat halves that glue back to back. Plate 1 to try, plate 2 to print"),
     ("Push toy: legs and wings (to try)", "The same toy with the back wheels flapping a wing on each side instead of a back leg. Plate 1 to try, plate 2 to print"),
-    ("Push toy: winged unicorn (to try)", "A unicorn on wheels, with a horn, a mane, a tail and feathered wings that flap as you push it. It prints as two flat halves that glue back to back. Plate 1 to try, plate 2 to print"),
+    ("Push toy: winged unicorn (to try)", "A unicorn on wheels, with a horn, a mane, a tail, front legs that trot and feathered wings that flap as you push it. It prints as two flat halves that glue back to back. Plate 1 to try, plate 2 to print"),
 ];
 
 fn extra(key: &str, p: Vec<f64>, text: &str) -> Shape {

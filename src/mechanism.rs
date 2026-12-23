@@ -359,7 +359,8 @@ pub enum Rear {
 pub enum Look {
     /// a plain rectangular plate
     Plain,
-    /// a horse's side view with a horn, ears, a mane and a tail; its wings have feathers
+    /// a horse's side view with a horn, ears, a mane and a tail; its legs have knees and
+    /// hooves and its wings have feathers
     Unicorn,
 }
 
@@ -379,20 +380,21 @@ pub struct PushToy {
     pub pin: f64,
     /// filament numbers: body, wheels, rods, legs/wings, caps, joining pegs
     pub colors: [u8; 6],
-    /// more filament numbers, for a unicorn: mane and tail, horn, eye
-    pub trim: [u8; 3],
+    /// more filament numbers, for a unicorn: mane and tail, horn and hooves, eye, legs
+    /// (its wings use the legs/wings colour above)
+    pub trim: [u8; 4],
 }
 
 impl Default for PushToy {
     fn default() -> Self {
-        PushToy { at: DVec2::ZERO, wheel: 50.0, throw: 10.0, rear: Rear::Leg, look: Look::Plain, pin: 5.0, colors: [0, 1, 3, 2, 0, 5], trim: [3, 4, 1] }
+        PushToy { at: DVec2::ZERO, wheel: 50.0, throw: 10.0, rear: Rear::Leg, look: Look::Plain, pin: 5.0, colors: [0, 1, 3, 2, 0, 5], trim: [3, 4, 1, 3] }
     }
 }
 
 impl PushToy {
     /// The winged unicorn.
     pub fn unicorn() -> Self {
-        PushToy { rear: Rear::Wing, throw: 11.0, look: Look::Unicorn, colors: [0, 1, 4, 2, 0, 5], ..Default::default() }
+        PushToy { rear: Rear::Wing, throw: 11.0, look: Look::Unicorn, colors: [0, 1, 0, 2, 0, 5], ..Default::default() }
     }
 }
 
@@ -468,7 +470,7 @@ const UNICORN_WHEELS: (f64, f64) = (44.0, 52.0);
 /// goes on it. `lo` and `hi` are the corners of the plate a plain toy would have (it carries
 /// the pivots), `floor` the height of the floor. All of it lies flat from the plate up, so
 /// it prints without support, and all of it stays below the moving parts.
-fn unicorn_flats(lo: DVec2, hi: DVec2, floor: f64, wheel: f64, colors: &[u8; 6], trim: &[u8; 3]) -> Vec<Flat> {
+fn unicorn_flats(lo: DVec2, hi: DVec2, floor: f64, wheel: f64, colors: &[u8; 6], trim: &[u8; 4]) -> Vec<Flat> {
     // everything grows with the wheels
     let u = wheel / 50.0;
     // measured from the bottom of the neck (front top corner), and from the rump (back top corner)
@@ -533,6 +535,28 @@ fn feathers(scale: f64, color: u8) -> Flat {
     )
 }
 
+/// A horse's leg in place of the plain bar, drawn with its pivot at the origin and the leg
+/// along +X: the leg, then its hoof. The rod joins it at the knee, `c` out; the foot is at
+/// `2 c`. `toe` is +1 or -1, the side the front of the leg is on; `slim` narrows the hoof
+/// and `lift` shortens it.
+fn horse_leg(c: f64, toe: f64, slim: f64, lift: f64, leg: u8, hoof: u8) -> [Flat; 2] {
+    let foot = 2.0 * c;
+    let p = |x: f64, y: f64| [x, toe * y];
+    let upper = Flat::new(
+        "Leg",
+        vec![
+            p(-8.0, 3.0), p(-7.0, 8.0), p(4.0, 11.0), p(c - 9.0, 7.0), p(c - 3.0, 7.5), p(c + 4.0, 7.0), p(c + 9.0, 4.0), p(foot - 9.0, 3.8), p(foot - 3.0, 4.5),
+            p(foot - 3.0, -3.8), p(foot - 9.0, -3.6), p(c + 9.0, -4.0), p(c + 4.0, -6.5), p(c - 3.0, -6.5), p(c - 9.0, -6.5), p(4.0, -7.5), p(-7.0, -7.0), p(-8.0, -3.0),
+        ],
+        &[],
+        LINK_T,
+        leg,
+    );
+    let end = foot + 4.5 - lift;
+    let hoof = Flat::new("Hoof", vec![p(foot - 6.0, 4.8 * slim), p(end - 1.0, 9.0 * slim), p(end, 7.5 * slim), p(end, -5.5 * slim), p(foot - 6.0, -5.2 * slim)], &[0, 1, 2, 3, 4], LINK_T + RAISED, hoof);
+    [upper, hoof]
+}
+
 /// One wheel's linkage worked out with the wheel's centre at the origin, +X forward, +Y up.
 struct Limb {
     style: Lever,
@@ -542,6 +566,16 @@ struct Limb {
     lever: f64,
     swing: f64,
     reach: Vec<DVec2>,
+}
+
+impl Limb {
+    /// Which way the limb's far end points from its pivot, when the rod meets it at `r`.
+    fn along(&self, r: DVec2) -> DVec2 {
+        match self.style {
+            Lever::Seesaw => (self.o2 - r).normalize(),
+            _ => (r - self.o2).normalize(),
+        }
+    }
 }
 
 impl PushToy {
@@ -622,6 +656,29 @@ impl PushToy {
         }
     }
 
+    /// Where a shape carried by a limb gets to at each step of a turn: the crank pin, then the
+    /// shape's outline. Shapes are drawn from the pivot, along the limb.
+    fn sweep(l: &Limb, a: f64, edge: &[DVec2]) -> Vec<(DVec2, Vec<DVec2>)> {
+        (0..72)
+            .filter_map(|step| {
+                let p = DVec2::from_angle((step as f64 * 5.0).to_radians()) * a;
+                let d = l.along(joint(p, l.o2, l.rod, l.lever, l.side)?);
+                Some((p, edge.iter().map(|e| l.o2 + d.rotate(*e)).collect()))
+            })
+            .collect()
+    }
+
+    /// A horse's leg that clears the crank pin's cap and the floor all the way round.
+    fn fit_leg(&self, l: &Limb, a: f64, toe: f64) -> Option<[Flat; 2]> {
+        let cap = self.pin / 2.0 + 2.5;
+        let floor = -self.wheel / 2.0;
+        (0..=8).map(|i| horse_leg(l.lever, toe, 1.0 - 0.04 * i as f64, 0.4 * i as f64, self.trim[3], self.trim[1])).find(|flats| {
+            flats.iter().all(|f| {
+                Self::sweep(l, a, &f.outline()).iter().all(|(p, at)| (0..at.len()).all(|i| seg_dist(*p, at[i], at[(i + 1) % at.len()]) > cap + 0.8 && at[i].y > floor + 1.5))
+            })
+        })
+    }
+
     /// The biggest feathers that clear the crank pin beside the wing and the front leg (its
     /// post and its bar, wherever they have got to) all the way round. `gap_x` is how far
     /// forward the front leg's nearest point is, from the back wheel's centre.
@@ -629,14 +686,7 @@ impl PushToy {
         let cap = self.pin / 2.0 + 2.5;
         let u = self.wheel / 50.0;
         (0..=10).map(|i| u * (1.0 - 0.05 * i as f64)).map(|scale| feathers(scale, self.colors[3])).find(|f| {
-            let edge = f.outline();
-            (0..72).all(|step| {
-                let p = DVec2::from_angle((step as f64 * 5.0).to_radians()) * a;
-                let Some(r) = joint(p, l.o2, l.rod, l.lever, l.side) else { return false };
-                let d = (l.o2 - r).normalize();
-                let at: Vec<DVec2> = edge.iter().map(|e| l.o2 + d.rotate(*e)).collect();
-                (0..at.len()).all(|i| seg_dist(p, at[i], at[(i + 1) % at.len()]) > cap + 1.0 && at[i].x < gap_x - 2.0)
-            })
+            Self::sweep(l, a, &f.outline()).iter().all(|(p, at)| (0..at.len()).all(|i| seg_dist(*p, at[i], at[(i + 1) % at.len()]) > cap + 1.0 && at[i].x < gap_x - 2.0))
         })
     }
 
@@ -700,13 +750,20 @@ impl PushToy {
             Look::Plain => vec![],
             Look::Unicorn => unicorn_flats(lo, hi, -s.wheel / 2.0, s.wheel, &s.colors, &s.trim),
         };
-        let wing = match (s.look, s.rear) {
-            (Look::Unicorn, Rear::Wing) => {
-                let gap_x = wheelbase + front.reach.iter().map(|p| p.x).fold(f64::MAX, f64::min) - half_w;
-                Some(s.fit_feathers(&back, a, gap_x).ok_or("couldn't fit feathered wings: try bigger wheels or a smaller throw")?)
-            }
-            _ => None,
-        };
+        // a unicorn's legs and wings have shapes of their own (front limb, back limb)
+        let mut shapes: [Vec<Flat>; 2] = [vec![], vec![]];
+        if s.look == Look::Unicorn {
+            let no_leg = "couldn't fit a horse's legs: try bigger wheels or a smaller throw";
+            shapes[0] = s.fit_leg(&front, a, 1.0).ok_or(no_leg)?.into();
+            shapes[1] = match s.rear {
+                Rear::Leg => s.fit_leg(&back, a, -1.0).ok_or(no_leg)?.into(),
+                Rear::Wing => {
+                    let leg_back = shapes[0].iter().flat_map(|f| Self::sweep(&front, a, &f.outline())).flat_map(|(_, at)| at).map(|p| p.x).fold(f64::MAX, f64::min);
+                    let gap_x = wheelbase + front.reach.iter().map(|p| p.x - half_w).fold(leg_back, f64::min);
+                    vec![s.fit_feathers(&back, a, gap_x).ok_or("couldn't fit feathered wings: try bigger wheels or a smaller throw")?]
+                }
+            };
+        }
         // everything that sticks out past the plate, for laying the two halves side by side
         let mut all_lo = lo;
         let mut all_hi = hi;
@@ -724,16 +781,11 @@ impl PushToy {
             all_lo = all_lo.min(l);
             all_hi = all_hi.max(h);
         }
-        if let Some(f) = &wing {
-            let edge = f.outline();
-            for step in 0..72 {
-                let p = DVec2::from_angle((step as f64 * 5.0).to_radians()) * a;
-                if let Some(r) = joint(p, back.o2, back.rod, back.lever, back.side) {
-                    let d = (back.o2 - r).normalize();
-                    let (l, h) = extent(&edge.iter().map(|e| back.o2 + d.rotate(*e) - DVec2::new(wheelbase, 0.0)).collect::<Vec<_>>());
-                    all_lo = all_lo.min(l);
-                    all_hi = all_hi.max(h);
-                }
+        for (list, l, flip, wx) in [(&shapes[0], &front, false, 0.0), (&shapes[1], &back, back_flip, -wheelbase)] {
+            for (_, at) in list.iter().flat_map(|f| Self::sweep(l, a, &f.outline())) {
+                let (lo, hi) = extent(&at.iter().map(|p| set(l, flip, wx, *p)).collect::<Vec<_>>());
+                all_lo = all_lo.min(lo);
+                all_hi = all_hi.max(hi);
             }
         }
         let span = all_hi - all_lo;
@@ -790,11 +842,26 @@ impl PushToy {
                     colors: s.colors,
                 };
                 let mut placed = link.place(doc, &h);
-                if let Some(f) = wing.as_ref().filter(|_| k == 1) {
-                    // the feathers follow the wing's bar out from the pivot
-                    let d = (l.o2 - r_local).normalize();
-                    let id = f.put(doc, h.lever, &|p| w(set(l, flip, wx, l.o2 + d.rotate(p))));
-                    placed.lever = doc.group(&[placed.lever, id], cache).ok_or("couldn't join a wing and its feathers")?;
+                if !shapes[k].is_empty() {
+                    let d = l.along(r_local);
+                    let on_limb = |p: DVec2| w(set(l, flip, wx, l.o2 + d.rotate(p)));
+                    let mut limb: Vec<u64> = shapes[k].iter().map(|f| f.put(doc, h.lever, &on_limb)).collect();
+                    if l.style == Lever::Seesaw {
+                        // the feathers go on the end of the wing's bar
+                        limb.insert(0, placed.lever);
+                    } else {
+                        // the leg replaces the bar: the same two holes, for its pivot and the rod
+                        doc.objects.retain(|o| o.id != placed.lever);
+                        for x in [0.0, l.lever] {
+                            let (at, dia) = (on_limb(DVec2::new(x, 0.0)), s.pin + 2.0 * crate::parts::pip_gap());
+                            let id = put(doc, "Pin hole", Shape::Cylinder { sides: 48, bevel: 0.0 }, Some(DVec3::new(dia, dia, LINK_T + 2.0)), DVec3::new(at.x, at.y, h.lever - 1.0), s.trim[3]);
+                            if let Some(o) = doc.find_mut(id) {
+                                o.hole = true;
+                            }
+                            limb.push(id);
+                        }
+                    }
+                    placed.lever = doc.group(&limb, cache).ok_or("couldn't join up a leg or wing")?;
                     if let Some(o) = doc.find_mut(placed.lever) {
                         o.name = format!("{what} {style_name} ({label})");
                     }
@@ -1060,6 +1127,43 @@ mod tests {
                     assert!(low - top > 1.0, "{spec:?}: {} is only {:.2} mm above the unicorn", o.name, low - top);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unicorn_legs_have_hooves_strong_holes_and_stay_off_the_floor() {
+        for (spec, doc, mut cache, b) in unicorns() {
+            for id in &b.levers {
+                let o = doc.find(*id).unwrap();
+                if !o.name.contains("leg") {
+                    continue;
+                }
+                let (_, parts) = children(&doc, *id);
+                let holes: Vec<_> = parts.iter().filter(|p| p.name == "Pin hole").collect();
+                assert!(holes.len() == 2 && parts.iter().any(|p| p.name == "Hoof"));
+                let leg = cache.world_mesh(parts.iter().find(|p| p.name == "Leg").unwrap());
+                for h in holes {
+                    for k in 0..24 {
+                        let q = h.pos.truncate() + DVec2::from_angle(k as f64 * std::f64::consts::PI / 12.0) * (h.size.x / 2.0 + 2.2);
+                        assert!(crate::check::point_inside(&leg, DVec3::new(q.x, q.y, h.pos.z + 2.0)), "{spec:?}: under 2.2 mm of plastic beside a pin hole");
+                    }
+                }
+                assert_eq!(crate::tryit::bodies(&cache.world_mesh(o)).len(), 1, "a leg is one piece");
+            }
+        }
+        // through a whole turn, against the bottom of the wheel beside it
+        let (mut doc, mut cache) = (Document::default(), MeshCache::default());
+        PushToy::unicorn().build(&mut doc, &mut cache).unwrap();
+        let mut input = Input::from_doc(&doc, &mut cache, &[]);
+        (input.stuck_gap, input.tight_gap) = (0.2, 0.3);
+        let r = run(input, &Progress::default());
+        for side in ["left", "right"] {
+            let at = |n: String| r.pieces.iter().position(|p| p.name == n).unwrap();
+            let (w, l) = (at(format!("Front wheel ({side})")), at(format!("Front leg ({side})")));
+            let m = r.motions.iter().find(|m| m.piece == w).unwrap();
+            let low = m.frames.iter().filter_map(|f| f.poses.iter().find(|q| q.0 == l)).flat_map(|q| r.pieces[l].mesh.verts.iter().map(move |v| q.1.transform_point3(*v).y)).fold(f64::MAX, f64::min);
+            let floor = r.pieces[w].bounds.min.y;
+            assert!(low > floor + 1.0 && low < floor + 8.0, "{side}: the hoof gets to {:.1} mm above the floor", low - floor);
         }
     }
 

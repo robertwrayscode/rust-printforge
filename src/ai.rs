@@ -211,9 +211,9 @@ Moving mechanisms:
   {{"op":"mechanism","id":"t1","kind":"push_toy","pos":[x,y],"wheel":50,"throw":10,"rear":"leg","colors":{{"body":0,"wheel":1,"rod":3,"leg":2}}}}
   It stands on four wheels. Each front wheel swings a front leg as it rolls. "rear":"leg" gives back legs too (four legs that trot); "rear":"wing" gives a flapping wing on each side instead of back legs. wheel = wheel diameter (40 to 80); throw = how far the legs and wings are swung (8 to about a quarter of the wheel).
   RoboForge makes it as two flat halves (left and right), put together, which the user glues back to back. Its body halves can be referred to as "t1.body_left" and "t1.body_right".
-  For a UNICORN push toy (a winged unicorn, a pegasus with a horn, a unicorn on wheels) add "look":"unicorn". RoboForge then shapes both body halves like a unicorn, with a head, horn, ears, mane and tail built in, and gives it feathered wings that flap:
-  {{"op":"mechanism","id":"t1","kind":"push_toy","look":"unicorn","rear":"wing","colors":{{"body":0,"wheel":1,"rod":4,"leg":2,"mane":3,"horn":4}}}}
-  "mane" colours the mane and the tail. The legs and wings share one colour. Its wheels can be 44 to 52 mm; leave out "wheel" and "throw" unless the user asks for a size, and leave out "pos" (it fills most of the plate). Never add your own head, horn, mane, tail or wings to it: they are already there.
+  For a UNICORN push toy (a winged unicorn, a pegasus with a horn, a unicorn on wheels) add "look":"unicorn". RoboForge then shapes both body halves like a unicorn, with a head, horn, ears, mane and tail built in, and gives it legs with hooves and feathered wings that flap:
+  {{"op":"mechanism","id":"t1","kind":"push_toy","look":"unicorn","rear":"wing","colors":{{"body":0,"wheel":1,"rod":0,"leg":3,"wing":2,"mane":3,"horn":4}}}}
+  "mane" colours the mane and the tail; "horn" colours the horn and the hooves. Its wheels can be 44 to 52 mm; leave out "wheel" and "throw" unless the user asks for a size, and leave out "pos" (it fills most of the plate). Never add your own head, horn, mane, tail, legs or wings to it: they are already there.
   Any other horse, dog, dragon or bird "that walks" or "that flaps" is the plain toy: use "rear":"wing" when it has wings. You cannot sculpt those animals' shapes; say so briefly in "say" and offer to add simple decorations (a head, a tail) grouped onto the body halves afterwards.
 - Never add "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
@@ -473,6 +473,12 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                         spec.colors[k] = c;
                     }
                 }
+                if spec.look == Look::Unicorn {
+                    // its legs and wings have a colour each
+                    let pick = |keys: [&str; 2]| keys.iter().find_map(|key| colour(&a["colors"][*key], &doc.filaments));
+                    spec.trim[3] = pick(["leg", "legs"]).unwrap_or(spec.trim[3]);
+                    spec.colors[3] = pick(["wing", "wings"]).unwrap_or(PushToy::unicorn().colors[3]);
+                }
                 for (k, keys) in [["mane", "tail"], ["horn", "horn"], ["eye", "eyes"]].iter().enumerate() {
                     if let Some(c) = keys.iter().find_map(|key| colour(&a["colors"][*key], &doc.filaments)) {
                         spec.trim[k] = c;
@@ -644,6 +650,11 @@ mod tests {
             let want = if action["colors"]["mane"] == "orange" { (6, 6, 5) } else { (3, 3, 4) };
             assert_eq!((color("Mane"), color("Tail"), color("Horn")), want);
             assert_eq!(doc.objects.iter().filter(|o| o.name.contains("wing")).count(), 2);
+            let limb = |n: &str, part: &str| {
+                let Kind::Group { children, .. } = &doc.objects.iter().find(|o| o.name == n).unwrap().kind else { panic!("{n} is a group") };
+                children.iter().find(|c| c.name == part).unwrap().color
+            };
+            assert_eq!((limb("Front leg (left)", "Leg"), limb("Back wing (left)", "Feathers")), (3, 2));
             assert!(r.notes.iter().any(|n| n.contains("wings flap")) && r.notes.iter().any(|n| n.contains("horn")), "{:?}", r.notes);
         }
     }

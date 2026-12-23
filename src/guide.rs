@@ -448,7 +448,7 @@ pub const SECTIONS: &[Section] = &[
             },
             Feature {
                 title: "Push toys (legs and wings that move, and a winged unicorn)",
-                what: "A toy that stands on four wheels. Push it along and each wheel works a leg, or a flapping wing, through a crank and a rod. The winged unicorn has a head, horn, ears, mane and tail built into its body, and feathers on its wings. Every one prints as two flat halves that glue back to back, with no supports.",
+                what: "A toy that stands on four wheels. Push it along and each wheel works a leg, or a flapping wing, through a crank and a rod. The winged unicorn has a head, horn, ears, mane and tail built into its body, legs with hooves, and feathers on its wings. Every one prints as two flat halves that glue back to back, with no supports.",
                 steps: &[
                     "File > New from template > Push toy: four legs, legs and wings, or winged unicorn. Plate 1 shows the two halves put together.",
                     "Click Try it, then click a wheel (or drag it) to watch its leg or wing move.",

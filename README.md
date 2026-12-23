@@ -100,8 +100,8 @@ own settings in the Inspector:
   on request ("a wheel that flaps a wing") and runs Try it on the result.
 - **Push toys:** a toy on four wheels whose legs (or wings) move as it's pushed along, made as
   two flat halves that glue back to back. Three templates, or ask the AI helper. One is a
-  **winged unicorn**: head, horn, ears, mane and tail are part of both halves, and its wings
-  have feathers.
+  **winged unicorn**: head, horn, ears, mane and tail are part of both halves, its
+  legs have knees and hooves, and its wings have feathers.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its
