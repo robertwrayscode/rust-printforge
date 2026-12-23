@@ -490,6 +490,10 @@ pub struct Motion {
     pub free_hi: bool,
     pub stop_lo: Option<Stop>,
     pub stop_hi: Option<Stop>,
+    /// a linkage that can reach no further at this end (nothing is in the way: the rods are
+    /// simply at full stretch)
+    pub lock_lo: bool,
+    pub lock_hi: bool,
     /// every step of the travel, lowest first
     pub frames: Vec<Frame>,
     /// pieces fixed to the moving one that go with it
@@ -948,6 +952,263 @@ fn sweep(pieces: &[Piece], edges: &[Edge], slides: &[Vec<(DVec3, bool)>], ignore
     Sweep { reach: q.abs(), frames, stop, free }
 }
 
+// ------------------------------------------------------------------ linkages
+//
+// Joints that close a ring: a wheel turns a rod, the rod rocks a lever, and the lever is
+// pinned back to the same body as the wheel. No piece of a ring can move by itself, so the
+// whole ring is solved together: one joint is turned a step, and the other joints' angles
+// are found that keep every pin in its hole.
+
+/// Solve the small dense system `a·x = b` (Gaussian elimination, partial pivoting).
+fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for c in 0..n {
+        let p = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[p][c].abs() < 1e-14 {
+            return None;
+        }
+        a.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..n {
+            let f = a[r][c] / a[c][c];
+            if f != 0.0 {
+                for k in c..n {
+                    a[r][k] -= f * a[c][k];
+                }
+                b[r] -= f * b[c];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for c in (0..n).rev() {
+        let s: f64 = (c + 1..n).map(|k| a[c][k] * x[k]).sum();
+        x[c] = (b[c] - s) / a[c][c];
+    }
+    Some(x)
+}
+
+struct Linkage {
+    /// rigid groups of pieces; body 0 is the one held still
+    bodies: Vec<Vec<usize>>,
+    /// bodies 1.. in the order they hang off body 0: (body, the body it hangs from, joint, which unknown angle; None = the driven joint)
+    tree: Vec<(usize, usize, Joint, Option<usize>)>,
+    /// joints that close a ring: (body, body, pivot, axis)
+    closing: Vec<(usize, usize, DVec3, DVec3)>,
+    unknowns: usize,
+    /// the body on the driven joint
+    driver: usize,
+}
+
+impl Linkage {
+    /// Build from joints between bodies, hanging everything off body 0 with `drive` (an index
+    /// into `joints`, which must touch body 0) as the joint that is turned.
+    fn new(bodies: Vec<Vec<usize>>, joints: &[(usize, usize, DVec3, DVec3)], drive: usize) -> Option<Linkage> {
+        let nb = bodies.len();
+        let mut hung = vec![false; nb];
+        hung[0] = true;
+        let mut tree = vec![];
+        let mut used = vec![false; joints.len()];
+        let mut unknowns = 0;
+        let (da, db, dp, dx) = joints[drive];
+        let driver = if da == 0 { db } else { da };
+        if (da != 0 && db != 0) || driver == 0 {
+            return None;
+        }
+        tree.push((driver, 0, Joint::Turn { pivot: dp, axis: dx }, None));
+        hung[driver] = true;
+        used[drive] = true;
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for (k, &(a, b, pivot, axis)) in joints.iter().enumerate() {
+                if used[k] || hung[a] == hung[b] {
+                    continue;
+                }
+                let (child, parent) = if hung[a] { (b, a) } else { (a, b) };
+                tree.push((child, parent, Joint::Turn { pivot, axis }, Some(unknowns)));
+                unknowns += 1;
+                hung[child] = true;
+                used[k] = true;
+                grew = true;
+            }
+        }
+        if hung.iter().any(|h| !h) {
+            return None;
+        }
+        // every other joint between two bodies not already joined directly closes a ring
+        let direct = |a: usize, b: usize| tree.iter().any(|t| (t.0 == a && t.1 == b) || (t.0 == b && t.1 == a));
+        let closing: Vec<_> = joints.iter().enumerate().filter(|(k, j)| !used[*k] && !direct(j.0, j.1)).map(|(_, j)| *j).collect();
+        Some(Linkage { bodies, tree, closing, unknowns, driver })
+    }
+
+    /// Where each body is with the driven joint at `q` and the other joints at `th` (degrees).
+    fn poses(&self, q: f64, th: &[f64]) -> Vec<DMat4> {
+        let mut out = vec![DMat4::IDENTITY; self.bodies.len()];
+        for (child, parent, joint, var) in &self.tree {
+            out[*child] = out[*parent] * joint.at(var.map(|v| th[v]).unwrap_or(q));
+        }
+        out
+    }
+
+    /// How far each ring-closing pin is from its hole (mm), and how far out of line (scaled to mm).
+    fn miss(&self, poses: &[DMat4]) -> Vec<f64> {
+        let mut r = Vec::with_capacity(self.closing.len() * 6);
+        for (a, b, pivot, axis) in &self.closing {
+            let d = poses[*a].transform_point3(*pivot) - poses[*b].transform_point3(*pivot);
+            let t = (poses[*a].transform_vector3(*axis) - poses[*b].transform_vector3(*axis)) * 10.0;
+            r.extend([d.x, d.y, d.z, t.x, t.y, t.z]);
+        }
+        r
+    }
+
+    /// Find the other joints' angles for the driven joint at `q`, starting from `th`.
+    /// Returns the worst miss left over (mm): small means every pin is in its hole.
+    fn solve(&self, q: f64, th: &mut [f64]) -> f64 {
+        let worst = |r: &[f64]| r.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let n = self.unknowns;
+        let mut r = self.miss(&self.poses(q, th));
+        if n == 0 {
+            return worst(&r);
+        }
+        for _ in 0..40 {
+            if worst(&r) < 1e-7 {
+                break;
+            }
+            // how the miss changes with each angle
+            let h = 0.01;
+            let mut jac = vec![vec![0.0; n]; r.len()];
+            for v in 0..n {
+                th[v] += h;
+                let r2 = self.miss(&self.poses(q, th));
+                th[v] -= h;
+                for (row, (a, b)) in r2.iter().zip(&r).enumerate() {
+                    jac[row][v] = (a - b) / h;
+                }
+            }
+            let mut ata = vec![vec![0.0; n]; n];
+            let mut atr = vec![0.0; n];
+            for (row, j) in jac.iter().enumerate() {
+                for a in 0..n {
+                    atr[a] -= j[a] * r[row];
+                    for b in 0..n {
+                        ata[a][b] += j[a] * j[b];
+                    }
+                }
+            }
+            // a little damping: joints the ring doesn't pin down just stay as they are
+            let damp = 1e-7 * (0..n).map(|k| ata[k][k]).sum::<f64>().max(1e-9);
+            for (k, row) in ata.iter_mut().enumerate() {
+                row[k] += damp;
+            }
+            let Some(step) = solve_dense(ata, atr) else { break };
+            let big = step.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let scale = if big > 15.0 { 15.0 / big } else { 1.0 };
+            // take the step, backing off if it makes things worse
+            let before = worst(&r);
+            let mut k = scale;
+            let mut moved = false;
+            for _ in 0..6 {
+                let trial: Vec<f64> = th.iter().zip(&step).map(|(t, s)| t + s * k).collect();
+                let r2 = self.miss(&self.poses(q, &trial));
+                if worst(&r2) < before {
+                    th.copy_from_slice(&trial);
+                    r = r2;
+                    moved = true;
+                    break;
+                }
+                k *= 0.5;
+            }
+            if !moved || big * k < 1e-9 {
+                break;
+            }
+        }
+        worst(&r)
+    }
+}
+
+struct LinkSweep {
+    reach: f64,
+    frames: Vec<Frame>,
+    stop: Option<Stop>,
+    locked: bool,
+}
+
+/// Turn a linkage's driven joint one way until something is in the way, the rods are at full
+/// stretch, or it has gone all the way round.
+fn link_sweep(pieces: &[Piece], ignore: &HashSet<(usize, usize)>, link: &Linkage, sign: f64, max: f64, step: f64, cancel: &AtomicBool) -> LinkSweep {
+    let body_of = |i: usize| link.bodies.iter().position(|b| b.contains(&i));
+    let moving: Vec<usize> = link.bodies.iter().skip(1).flatten().copied().collect();
+    let place = |poses: &[DMat4]| -> Vec<DMat4> {
+        let mut all = vec![DMat4::IDENTITY; pieces.len()];
+        for (b, members) in link.bodies.iter().enumerate() {
+            for &m in members {
+                all[m] = poses[b];
+            }
+        }
+        all
+    };
+    // the first pair of pieces that cut into each other, if any: (the one in the way, the mover)
+    let clash = |all: &[DMat4]| -> Option<(usize, usize)> {
+        for &m in &moving {
+            let bm = moved_bounds(&pieces[m], &all[m]);
+            for j in 0..pieces.len() {
+                if j == m || body_of(j) == body_of(m) || ignore.contains(&(m.min(j), m.max(j))) || (moving.contains(&j) && j < m) {
+                    continue;
+                }
+                if box_gap(&bm, &moved_bounds(&pieces[j], &all[j])) <= 0.0 && hit(&pieces[m], &all[m], &pieces[j], &all[j], None) {
+                    return Some((j, m));
+                }
+            }
+        }
+        None
+    };
+    let mut th = vec![0.0; link.unknowns];
+    let mut q = 0.0f64;
+    let mut frames = vec![];
+    let (mut stop, mut locked) = (None, false);
+    let fine = step / 16.0;
+    while q.abs() < max - 1e-9 && !cancel.load(Ordering::Relaxed) {
+        let mut st = step.min(max - q.abs());
+        let mut went = false;
+        let mut why: Option<Option<(usize, usize, Vec<DMat4>)>> = None;
+        while st >= fine {
+            let mut trial = th.clone();
+            let miss = link.solve(q + sign * st, &mut trial);
+            if miss > 0.08 {
+                why = Some(None);
+            } else {
+                let all = place(&link.poses(q + sign * st, &trial));
+                match clash(&all) {
+                    Some((j, m)) => why = Some(Some((j, m, all))),
+                    None => {
+                        q += sign * st;
+                        th = trial;
+                        frames.push(Frame { q, poses: moving.iter().map(|&m| (m, all[m])).collect() });
+                        went = true;
+                        break;
+                    }
+                }
+            }
+            st /= 2.0;
+        }
+        if !went {
+            match why {
+                Some(Some((blocker, mover, all))) => {
+                    let mut pairs = vec![];
+                    hit(&pieces[blocker], &all[blocker], &pieces[mover], &all[mover], Some(&mut pairs));
+                    let mut tris: Vec<u32> = pairs.into_iter().map(|p| p.0).collect();
+                    tris.sort_unstable();
+                    tris.dedup();
+                    stop = Some(Stop { piece: blocker, mover, tris });
+                }
+                _ => locked = true,
+            }
+            break;
+        }
+    }
+    LinkSweep { reach: q.abs(), frames, stop, locked }
+}
+
 pub fn run(input: Input, progress: &Progress) -> Report {
     let cancel = &progress.cancel;
     // ----- pieces
@@ -1118,6 +1379,10 @@ pub fn run(input: Input, progress: &Progress) -> Report {
         joint: Joint,
     }
     let mut jobs: Vec<Job> = vec![];
+    let mut ring_edges: Vec<usize> = vec![];
+    // per linkage: its bodies (held one first), the joints between them, and the joints on
+    // the held body that could be the one that's turned
+    let mut links: Vec<(Vec<Vec<usize>>, Vec<(usize, usize, DVec3, DVec3)>, Vec<usize>)> = vec![];
     {
         let sim = Sim::new(&pieces, &edges, &slides, &ignore, &fixed);
         // a side weighs what it is plus whatever it stands on or leans against, so a peg
@@ -1137,18 +1402,62 @@ pub fn run(input: Input, progress: &Progress) -> Report {
             }
             all.iter().map(|&k| pieces[k].volume).sum::<f64>()
         };
-        for e in &edges {
+        for (k, e) in edges.iter().enumerate() {
             let (sa, sb) = (sim.side(e.a, e.b), sim.side(e.b, e.a));
             let (lead, partner, members) = match (sa, sb) {
                 (Some(sa), Some(sb)) => {
                     if weight(&sa, &sb) <= weight(&sb, &sa) { (e.a, e.b, sa) } else { (e.b, e.a, sb) }
                 }
-                // joined round the back as well: just try the smaller piece on its own
+                // joined round the back as well: part of a linkage, worked out as a whole below
                 _ => {
-                    if pieces[e.a].volume <= pieces[e.b].volume { (e.a, e.b, vec![e.a]) } else { (e.b, e.a, vec![e.b]) }
+                    ring_edges.push(k);
+                    continue;
                 }
             };
             jobs.push(Job { lead, partner: Some(partner), members, joint: Joint::Turn { pivot: e.pivot, axis: e.axis } });
+        }
+        // ----- linkages: group the ring joints, weld on whatever hangs off each piece
+        let mut cls: Vec<usize> = (0..n).collect();
+        fn top(c: &mut [usize], mut x: usize) -> usize {
+            while c[x] != x {
+                c[x] = c[c[x]];
+                x = c[x];
+            }
+            x
+        }
+        // rigid bodies: pieces pushed tight together, and anything hanging on by a joint that
+        // isn't part of a ring, move as one for this
+        for (a, b) in fixed.iter().copied().chain(edges.iter().enumerate().filter(|(k, _)| !ring_edges.contains(k)).map(|(_, e)| (e.a, e.b))) {
+            let (x, y) = (top(&mut cls, a), top(&mut cls, b));
+            cls[x] = y;
+        }
+        let mut ring: Vec<usize> = (0..n).collect();
+        for &k in &ring_edges {
+            let (x, y) = (top(&mut ring, top(&mut cls, edges[k].a)), top(&mut ring, top(&mut cls, edges[k].b)));
+            ring[x] = y;
+        }
+        let mut groups: Vec<usize> = ring_edges.iter().map(|&k| top(&mut ring, top(&mut cls, edges[k].a))).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for g in groups {
+            // the bodies of this linkage, heaviest (with what it stands on) first: that one is held
+            let mut roots: Vec<usize> = (0..n).map(|i| top(&mut cls, i)).filter(|&r| top(&mut ring, r) == g).collect();
+            roots.sort_unstable();
+            roots.dedup();
+            let mut bodies: Vec<Vec<usize>> = roots.iter().map(|&r| (0..n).filter(|&i| top(&mut cls, i) == r).collect()).collect();
+            if bodies.len() < 3 {
+                continue;
+            }
+            let everyone: Vec<usize> = bodies.iter().flatten().copied().collect();
+            let heft = |b: &Vec<usize>| {
+                let rest: Vec<usize> = everyone.iter().copied().filter(|i| !b.contains(i)).collect();
+                weight(b, &rest)
+            };
+            bodies.sort_by(|a, b| heft(b).total_cmp(&heft(a)));
+            let body_of = |i: usize| bodies.iter().position(|b| b.contains(&i)).unwrap();
+            let joints: Vec<(usize, usize, DVec3, DVec3)> = ring_edges.iter().map(|&k| &edges[k]).filter(|e| everyone.contains(&e.a)).map(|e| (body_of(e.a), body_of(e.b), e.pivot, e.axis)).filter(|j| j.0 != j.1).collect();
+            let drives: Vec<usize> = (0..joints.len()).filter(|&k| joints[k].0 == 0 || joints[k].1 == 0).collect();
+            links.push((bodies, joints, drives));
         }
         for (i, dirs) in slides.iter().enumerate() {
             for (d, _) in dirs {
@@ -1207,12 +1516,59 @@ pub fn run(input: Input, progress: &Progress) -> Report {
                 free_hi: up.free,
                 stop_lo: down.stop,
                 stop_hi: up.stop,
+                lock_lo: false,
+                lock_hi: false,
                 frames,
                 carried: job.members.iter().copied().filter(|&m| m != job.lead).collect(),
                 driven,
             })
         })
         .collect();
+    // ----- linkages: try each joint on the held body as the one that's turned; keep the one
+    // that goes furthest (the crank), since the others are the same motion seen from elsewhere
+    for (bodies, joints, drives) in &links {
+        let far = bodies.iter().skip(1).flatten().map(|&m| pieces[m].bounds.size().length()).fold(1.0, f64::max);
+        let all_far = bodies.iter().flatten().fold(Aabb::empty(), |b, &m| b.union(&pieces[m].bounds)).size().length().max(far);
+        let step = (0.6 / all_far).to_degrees().clamp(0.25, 2.0);
+        let tried: Vec<Motion> = drives
+            .par_iter()
+            .filter_map(|&d| {
+                let link = Linkage::new(bodies.clone(), joints, d)?;
+                let up = link_sweep(&pieces, &ignore, &link, 1.0, 360.0, step, cancel);
+                let full = up.reach >= 360.0 - 1e-6;
+                let down = if full { LinkSweep { reach: 0.0, frames: vec![], stop: None, locked: false } } else { link_sweep(&pieces, &ignore, &link, -1.0, 360.0 - up.reach, step, cancel) };
+                if up.reach + down.reach < 3.0 {
+                    return None;
+                }
+                let mut frames: Vec<Frame> = down.frames.into_iter().rev().collect();
+                frames.push(Frame { q: 0.0, poses: vec![] });
+                frames.extend(up.frames);
+                let big = |b: &Vec<usize>| b.iter().copied().max_by(|x, y| pieces[*x].volume.total_cmp(&pieces[*y].volume)).unwrap();
+                let lead = big(&link.bodies[link.driver]);
+                let (_, _, pivot, axis) = joints[d];
+                Some(Motion {
+                    piece: lead,
+                    partner: Some(big(&link.bodies[0])),
+                    joint: Joint::Turn { pivot, axis },
+                    lo: -down.reach,
+                    hi: up.reach,
+                    full,
+                    free_lo: false,
+                    free_hi: false,
+                    stop_lo: down.stop,
+                    stop_hi: up.stop,
+                    lock_lo: down.locked,
+                    lock_hi: up.locked && !full,
+                    frames,
+                    carried: link.bodies[link.driver].iter().copied().filter(|&m| m != lead).collect(),
+                    driven: link.bodies.iter().enumerate().filter(|(b, _)| *b != 0 && *b != link.driver).flat_map(|(_, m)| m.iter().copied()).collect(),
+                })
+            })
+            .collect();
+        if let Some(best) = tried.into_iter().max_by(|a, b| (a.full, a.hi - a.lo).partial_cmp(&(b.full, b.hi - b.lo)).unwrap()) {
+            motions.push(best);
+        }
+    }
     // a joint made to turn one way still rocks a little the other ways, through its slack:
     // between any two pieces keep the main swing, and others only if they are real swings too
     let best = |m: &Motion, all: &[Motion]| {
@@ -1278,6 +1634,9 @@ impl Report {
                     (Some(a), Some(b)) => t += &format!(" It stops against {a} one way and {b} the other."),
                     (Some(a), None) | (None, Some(a)) => t += &format!(" It stops against {a}."),
                     _ => {}
+                }
+                if m.lock_hi || m.lock_lo {
+                    t += if m.lock_hi && m.lock_lo { " Both ways it stops because the rods are at full stretch: nothing is in the way, the linkage just can't reach any further." } else { " One way it stops because the rods are at full stretch: nothing is in the way, the linkage just can't reach any further." };
                 }
                 t
             }
@@ -1516,6 +1875,40 @@ mod tests {
         let l = r.motions.iter().find(|m| m.piece == rod).unwrap_or_else(|| panic!("{:?}", r.lines()));
         assert!(l.full && l.joint.is_turn(), "{:?}", r.lines());
         assert!(r.loose.is_empty(), "{:?}", r.lines());
+    }
+
+    #[test]
+    fn wheel_rocks_a_lever_through_a_rod() {
+        // the "Crank and lever" template: crank 12, rod 40, lever 40, pivots 65.6 apart
+        let doc = crate::templates::build(6);
+        let mut cache = crate::scene::MeshCache::default();
+        let mut input = Input::from_doc(&doc, &mut cache, &[]);
+        (input.stuck_gap, input.tight_gap) = (0.2, 0.3);
+        let r = run(input, &Progress::default());
+        assert!(r.close.is_empty(), "nothing overlaps: {:?}", r.lines());
+        let at = |n: &str| r.pieces.iter().position(|p| p.name == n).unwrap_or_else(|| panic!("no {n}: {:?}", r.lines()));
+        let (wheel, rod, lever) = (at("Crank wheel"), at("Rod"), at("Lever"));
+        let m = r.motions.iter().find(|m| m.piece == wheel).unwrap_or_else(|| panic!("{:?}", r.lines()));
+        assert!(m.full, "the wheel goes all the way round: {:?}", r.lines());
+        assert!(m.driven.contains(&rod) && m.driven.contains(&lever), "{:?}", r.lines());
+        assert_eq!(r.motions.len(), 1, "one linkage, one motion: {:?}", r.lines());
+        // the lever rocks through the angle the geometry says: about 39.7°
+        let angles: Vec<f64> = m.frames.iter().filter_map(|f| f.poses.iter().find(|p| p.0 == lever)).map(|p| {
+            let v = p.1.transform_vector3(DVec3::Y);
+            v.x.atan2(v.y).to_degrees()
+        }).collect();
+        let swing = angles.iter().cloned().fold(f64::MIN, f64::max) - angles.iter().cloned().fold(f64::MAX, f64::min);
+        assert!((swing - 39.7).abs() < 1.5, "lever swings {swing:.1}°");
+        // and every pin stays in its hole all the way round: the rod's far end stays 40 mm from the lever's pivot
+        let o2 = DVec3::new(-30.0 + 12.0 + 40.0, -20.0 + 40.0, 0.0);
+        let rod_end = DVec3::new(-30.0 + 12.0 + 40.0, -20.0, 0.0);
+        for f in &m.frames {
+            if let Some(p) = f.poses.iter().find(|p| p.0 == rod) {
+                let e = p.1.transform_point3(rod_end);
+                let d = ((e.x - o2.x).powi(2) + (e.y - o2.y).powi(2)).sqrt();
+                assert!((d - 40.0).abs() < 0.15, "rod end {d:.2} mm from the lever pivot at {:.0}°", f.q);
+            }
+        }
     }
 
     #[test]

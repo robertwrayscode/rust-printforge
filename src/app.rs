@@ -9861,7 +9861,7 @@ impl App {
             if let (Some(id), Some(t)) = (hit.filter(|id| *id >= TRY_ID), self.tryit.as_mut()) {
                 let piece = (id - TRY_ID) as usize;
                 let r = t.report.clone().unwrap();
-                let held = |m: &crate::tryit::Motion| m.piece == piece || m.carried.contains(&piece);
+                let held = |m: &crate::tryit::Motion| m.piece == piece || m.carried.contains(&piece) || m.driven.contains(&piece);
                 let k = t.motion.filter(|&k| r.motions.get(k).is_some_and(held)).or_else(|| r.motions.iter().position(held));
                 if let Some(k) = k {
                     if t.motion != Some(k) {

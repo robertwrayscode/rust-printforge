@@ -2,6 +2,25 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.33.0 — 2026-12-23
+- **Try it now works out linkages**: parts joined in a ring, where no piece can move by
+  itself. A wheel's crank pin pushes a rod, the rod rocks a lever, and the lever is pinned
+  back to the same body. Turn the wheel (click it, drag it, or drag the lever) and the rod
+  and lever follow, with every pin staying in its hole.
+  - The moving part is listed once, under the piece that goes furthest (the crank), with the
+    parts it moves named.
+  - If the rods run out of reach before the wheel gets all the way round, Try it says so:
+    "the rods are at full stretch: nothing is in the way, the linkage just can't reach any
+    further". If a part is in the way it names the part, as before.
+  - Anything hanging off a linkage piece (its cap, a part fixed to it) rides along.
+- **File → New from template → Crank and lever (to try)**: the mechanism kit built into a
+  working four-bar linkage. A wheel turns all the way round and rocks a lever back and forth
+  through about 40°. This is the start of a walking leg or a flapping wing. Plate 1 is put
+  together for Try it; plate 2 has the parts laid flat to print.
+- In Try it you can now drag any part of a mechanism to move it, not only the driving one.
+- Not yet: Try it doesn't combine linkages with gears pushing each other in the same
+  mechanism, and it knows nothing of gravity or springs (a part won't fall back by itself).
+
 ## 1.32.0 — 2026-12-22
 - **Mechanism kit** (Shapes → Moving): four parts that fit each other, for building things
   that move.

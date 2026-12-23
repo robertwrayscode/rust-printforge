@@ -4,13 +4,14 @@ use crate::scene::{Document, Kind, Object};
 use crate::shapes::Shape;
 use glam::DVec3;
 
-pub const TEMPLATES: [(&str, &str); 6] = [
+pub const TEMPLATES: [(&str, &str); 7] = [
     ("Holiday ornaments ×6", "Six flat ornaments with names, two colours each"),
     ("Gridfinity drawer", "A 3×2 baseplate and bins to fill it"),
     ("Home-lab rack starter", "10-inch keystone and vented panels, plus labels"),
     ("Chess set", "All 32 pieces: white on plate 1, black on plate 2"),
     ("Desk set", "Tablet stand, headphone hanger, coasters and cable clips"),
     ("Crank and rod (to try)", "Plate 1: a wheel, a rod and their caps put together, to watch with Try it. Plate 2: the same parts laid flat to print"),
+    ("Crank and lever (to try)", "A wheel that rocks a lever through a rod: the start of a walking leg or a flapping wing. Plate 1 is put together for Try it; plate 2 is laid flat to print"),
 ];
 
 fn extra(key: &str, p: Vec<f64>, text: &str) -> Shape {
@@ -44,6 +45,17 @@ impl Layout {
         doc.objects.push(o);
         id
     }
+}
+
+/// Put a part at an exact spot (`pos` is the middle of its footprint, at its underside).
+fn put_at(doc: &mut Document, name: &str, shape: Shape, size: Option<DVec3>, pos: DVec3, color: u8) -> u64 {
+    let size = size.or(shape.natural_size()).unwrap_or(DVec3::splat(20.0));
+    let id = doc.alloc_id();
+    let mut o = Object::new(id, name, Kind::Shape(shape), size);
+    o.pos = pos;
+    o.color = color;
+    doc.objects.push(o);
+    id
 }
 
 /// Filament numbers in the default palette.
@@ -146,6 +158,62 @@ pub fn build(i: usize) -> Document {
             l.place(&mut doc, "Crank wheel", extra("crank_wheel", vec![dia, throw, pin], ""), RED);
             l.place(&mut doc, "Link bar", extra("link_bar", vec![spacing, 2.0, pin], ""), YELLOW);
             for _ in 0..2 {
+                l.place(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), WHITE);
+            }
+            doc.switch_plate(0);
+        }
+        6 => {
+            // a four-bar linkage from the kit: the wheel's crank pin pushes a rod, and the rod
+            // rocks a lever that is pinned to a post on the same base
+            use crate::extras::{crank_throw, CRANK_BOSS, LINK_T, PIN_PLAY, WHEEL_T};
+            let (pin, dia, rod, lever) = (5.0, 40.0, 40.0, 40.0);
+            let throw = crank_throw(dia, 12.0, pin);
+            let z = |h: f64| DVec3::new(0.0, 0.0, h);
+            let o1 = DVec3::new(-30.0, -20.0, 0.0); // the wheel's centre
+            let r = o1 + DVec3::new(throw + rod, 0.0, 0.0); // where the rod meets the lever
+            let o2 = r + DVec3::new(0.0, lever, 0.0); // the lever's pivot
+            let top = 3.99; // just into the base's top face
+            let wheel_z = top + 2.0 + 0.3;
+            let rod_z = wheel_z + WHEEL_T + CRANK_BOSS + 0.3;
+            let lever_z = rod_z + LINK_T + 0.3;
+            let foot2 = lever_z - 0.3 - 2.0; // the lever's peg stands on a post this high
+            let join = 2.0 * LINK_T + 0.3; // the joining peg holds the rod and the lever
+            let mut cache = crate::scene::MeshCache::default();
+            let mut body = |doc: &mut Document, at: DVec3| {
+                let base = put_at(doc, "Base", Shape::Box { radius: 0.0, steps: 1 }, Some(DVec3::new(120.0, 80.0, 4.0)), at, BLACK);
+                let p1 = put_at(doc, "Pivot peg", extra("pivot_peg", vec![pin, WHEEL_T], ""), None, at + o1 + z(top), BLACK);
+                let post = put_at(doc, "Post", Shape::Cylinder { sides: 48, bevel: 0.0 }, Some(DVec3::new(pin + 6.0, pin + 6.0, foot2 - top + 0.01)), at + o2 + z(top), BLACK);
+                let p2 = put_at(doc, "Pivot peg", extra("pivot_peg", vec![pin, LINK_T], ""), None, at + o2 + z(foot2), BLACK);
+                if let Some(g) = doc.group(&[base, p1, post, p2], &mut cache) {
+                    if let Some(o) = doc.find_mut(g) {
+                        o.name = "Base with pegs".into();
+                    }
+                }
+            };
+            body(&mut doc, DVec3::ZERO);
+            put_at(&mut doc, "Crank wheel", extra("crank_wheel", vec![dia, throw, pin], ""), None, o1 + z(wheel_z), RED);
+            put_at(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), None, o1 + z(top + 1.99 + WHEEL_T + PIN_PLAY), WHITE);
+            put_at(&mut doc, "Rod", extra("link_bar", vec![rod, 2.0, pin], ""), None, o1 + DVec3::new(throw + rod / 2.0, 0.0, rod_z), YELLOW);
+            put_at(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), None, o1 + DVec3::new(throw, 0.0, rod_z - 0.31 + LINK_T + PIN_PLAY), WHITE);
+            let lv = put_at(&mut doc, "Lever", extra("link_bar", vec![lever, 2.0, pin], ""), None, (r + o2) / 2.0 + z(lever_z), BLUE);
+            if let Some(o) = doc.find_mut(lv) {
+                o.rot.z = 90.0;
+            }
+            put_at(&mut doc, "Joining peg", extra("pivot_peg", vec![pin, join], ""), None, r + z(rod_z - 0.3 - 2.0), GREEN);
+            put_at(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), None, r + z(rod_z - 0.31 + join + PIN_PLAY), WHITE);
+            put_at(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), None, o2 + z(foot2 + 1.99 + LINK_T + PIN_PLAY), WHITE);
+            // plate 2: the same parts, each flat on the plate, ready to print
+            doc.add_plate();
+            doc.switch_plate(1);
+            body(&mut doc, DVec3::new(-155.0 + 60.0, -150.0 + 40.0, 0.0));
+            l = Layout::new();
+            l.x = -155.0 + 120.0 + 8.0;
+            l.row = 80.0;
+            l.place(&mut doc, "Crank wheel", extra("crank_wheel", vec![dia, throw, pin], ""), RED);
+            l.place(&mut doc, "Rod", extra("link_bar", vec![rod, 2.0, pin], ""), YELLOW);
+            l.place(&mut doc, "Lever", extra("link_bar", vec![lever, 2.0, pin], ""), BLUE);
+            l.place(&mut doc, "Joining peg", extra("pivot_peg", vec![pin, join], ""), GREEN);
+            for _ in 0..4 {
                 l.place(&mut doc, "Push cap", extra("push_cap", vec![pin], ""), WHITE);
             }
             doc.switch_plate(0);

@@ -95,13 +95,14 @@ own settings in the Inspector:
 
 - **Mechanism kit:** Crank wheel, Link bar, Pivot peg and Push cap share one pin size and
   fit each other, for building things that move. *New from template → Crank and rod* shows
-  them put together (plate 1, to watch with Try it) and laid out to print (plate 2).
+  them put together (plate 1, to watch with Try it) and laid out to print (plate 2). *Crank and lever*
+  is the kit as a working four-bar linkage: a wheel rocking a lever.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its
   separate pieces, finds the joints (a pin in a hole, a ring in a groove, a ball in a cup) and
   shows how far each part turns, swings or slides and what stops it. Turning a gear turns the
-  gears it meshes with. Pieces of a print-in-place part that sit too close to print apart are
+  gears it meshes with, and turning a crank moves the rod and lever pinned to it (linkages). Pieces of a print-in-place part that sit too close to print apart are
   flagged and coloured in. It goes by shapes and gaps only, not by strength or springiness.
 - **Make it printable** (best face down, onto the plate, spread out, checked), **Overhangs** view with a rough support preview,
   drag-and-drop files, **Open recent**, auto-save with crash recovery.
