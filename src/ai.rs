@@ -222,8 +222,11 @@ Moving mechanisms:
 - For a CLOCK or CLOCK HANDS use:
   {{"op":"mechanism","id":"k1","kind":"clock_hands","time":"10:10","face":"open","colors":{{"base":3,"gears":4,"face":0,"numbers":1,"hands":2,"caps":1}}}}
   A clock face with an hour hand and a minute hand on one centre and the 12 to 1 gears behind it. Pushing the minute hand round moves the hour hand. "face":"open" shows the gears, "solid" hides them. Optional: "size" = across the face, 150 to 170 mm. Leave out "pos". Its parts are "k1.base", "k1.face", "k1.hour_hand", "k1.minute_hand", "k1.minute_gear", "k1.side_gear", "k1.hour_gear".
-  It is turned by hand. RoboForge can't make a clock that runs by itself yet (that needs a weight or spring and a ticking part): if asked for a working clock, build this and say so plainly.
-- Never add "Step gear", "Clock face", "Clock hand", "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
+  It is turned by hand. RoboForge can't make a clock that runs by itself yet (that needs a weight or spring and a ticking part): if asked for a working clock, build this, say so plainly, and mention the tick-tock tester below.
+- For something that TICKS (a pendulum, an escapement, the ticking part of a clock) use:
+  {{"op":"mechanism","id":"p1","kind":"ticker","colors":{{"back":3,"wheel":4,"anchor":2,"pendulum":0,"caps":1,"cup":5}}}}
+  A wall-hung tester: a swinging pendulum lets a ticking wheel go one tooth at a time, driven by a cup of coins on a thread. It has no hands, and it hasn't been proved in print yet: say that. Leave out "pos". Its parts are "p1.back", "p1.wheel", "p1.anchor", "p1.pendulum", "p1.cover", "p1.cup". Its size can't be changed.
+- Never add "Step gear", "Clock face", "Clock hand", "Clock pendulum", "Crank wheel", "Link bar", "Pivot peg" or "Push cap" yourself. Their pins and holes must line up exactly and sit at the right heights, and only the mechanism action gets that right.
 - To decorate a moving part (a hand on the arm, a feather on the wing): the scene list below shows where a mechanism's parts ended up once it exists. Add a shape that overlaps the Lever slightly and sits on top of it, then group the two. Keep decorations clear of the other moving parts.
 - When you add a mechanism, say in "say" that Try it will show it moving, and that before printing the parts must be laid flat: select them, Drop to bed, then Edit > Arrange all on plate.
 
@@ -537,6 +540,30 @@ pub fn apply(plan: &Value, doc: &mut Document, cache: &mut crate::scene::MeshCac
                     Err(e) => problems.push(format!("the toy: {e}")),
                 }
             }
+            "mechanism" if ["tick", "pendulum", "escapement"].iter().any(|w| a["kind"].as_str().unwrap_or("").to_ascii_lowercase().contains(w)) => {
+                let mut spec = crate::ticker::Ticker::default();
+                for (k, key) in ["back", "wheel", "anchor", "pendulum", "caps", "cup"].iter().enumerate() {
+                    if let Some(c) = colour(&a["colors"][*key], &doc.filaments) {
+                        spec.colors[k] = c;
+                    }
+                }
+                match spec.build(doc, cache) {
+                    Ok(b) => {
+                        for (part, id) in [("back", b.back), ("wheel", b.wheel), ("anchor", b.anchor), ("pendulum", b.pendulum), ("cover", b.cover), ("cup", b.cup)] {
+                            if let Some(k) = a["id"].as_str() {
+                                ids.insert(format!("{k}.{part}"), id);
+                            }
+                            changed.push(id);
+                        }
+                        changed.extend(&b.caps);
+                        notes.extend(b.notes);
+                        notes.push("To print: open Try it and click \"Lay the parts flat to print\".".into());
+                        notes.push(crate::ticker::PUT_TOGETHER.into());
+                        mechanisms += 1;
+                    }
+                    Err(e) => problems.push(format!("the ticker: {e}")),
+                }
+            }
             "mechanism" if a["kind"].as_str().unwrap_or("").to_ascii_lowercase().contains("clock") => {
                 let mut spec = crate::clock::ClockHands::default();
                 if let Some(v) = a["size"].as_f64().filter(|v| *v > 0.0) {
@@ -729,7 +756,7 @@ mod tests {
         assert!(r.problems.iter().any(|p| p.contains("throw")), "{:?}", r.problems);
         assert_eq!(doc.objects.len(), before);
         let p = system_prompt(&doc, &[]);
-        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Step gear\", \"Clock face\", \"Clock hand\", \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
+        assert!(p.contains("\"op\":\"mechanism\"") && p.contains("Never add \"Step gear\", \"Clock face\", \"Clock hand\", \"Clock pendulum\", \"Crank wheel\"") && p.contains("\"kind\":\"push_toy\""));
         // a push toy with wings, asked for the way the prompt describes
         let mut doc = Document::default();
         let r = apply(&json!({"say":"A winged pony.","actions":[{"op":"mechanism","id":"t1","kind":"push_toy","rear":"wing","colors":{"body":"white","leg":"red"}},{"op":"modify","target":"t1.body_left","name":"Pony (left half)"}]}), &mut doc, &mut cache);
@@ -759,6 +786,18 @@ mod tests {
         let mut doc = Document::default();
         let r = apply(&json!({"actions":[{"op":"mechanism","kind":"clock","size":600,"time":"whenever"}]}), &mut doc, &mut cache);
         assert!(r.problems.is_empty() && r.notes.iter().any(|n| n.contains("170 mm")) && r.notes.iter().any(|n| n.contains("couldn't read the time")), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn plan_builds_a_ticker() {
+        let p = system_prompt(&Document::default(), &[]);
+        let line = p.lines().find(|l| l.contains("\"kind\":\"ticker\"")).expect("the AI is told about the ticker");
+        let shown: Value = serde_json::from_str(line.trim()).expect("the example is good JSON");
+        let (mut doc, mut cache) = (Document::default(), crate::scene::MeshCache::default());
+        let r = apply(&json!({"actions":[shown, {"op":"modify","target":"p1.pendulum","name":"Swinger"}]}), &mut doc, &mut cache);
+        assert!(r.problems.is_empty() && r.mechanisms == 1, "{:?}", r.problems);
+        assert!(doc.objects.len() == 9 && doc.objects.iter().any(|o| o.name == "Swinger"));
+        assert!(r.notes.iter().any(|n| n.contains("only a print shows")), "{:?}", r.notes);
     }
 
     #[test]

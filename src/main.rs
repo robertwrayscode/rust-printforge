@@ -38,6 +38,7 @@ pub mod bigobjects;
 pub mod settings;
 pub mod updater;
 pub mod clock;
+pub mod ticker;
 pub mod gears;
 pub mod guide;
 pub mod fixguide;

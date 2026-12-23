@@ -4,7 +4,7 @@ use crate::scene::{Document, Kind, Object};
 use crate::shapes::Shape;
 use glam::DVec3;
 
-pub const TEMPLATES: [(&str, &str); 12] = [
+pub const TEMPLATES: [(&str, &str); 13] = [
     ("Holiday ornaments ×6", "Six flat ornaments with names, two colours each"),
     ("Gridfinity drawer", "A 3×2 baseplate and bins to fill it"),
     ("Home-lab rack starter", "10-inch keystone and vented panels, plus labels"),
@@ -17,6 +17,7 @@ pub const TEMPLATES: [(&str, &str); 12] = [
     ("Push toy: winged unicorn (to try)", "A unicorn on wheels, with a horn, a mane, a tail, front legs that trot and feathered wings that flap as you push it. It prints as two flat halves that glue back to back. Plate 1 to try, plate 2 to print"),
     ("Step-down gears (to try)", "Twist the first gear 12 times and the arrow on the last one goes round once, like the hands of a clock. Plate 1 is put together for Try it; plate 2 is laid flat to print"),
     ("Clock hands (to try)", "Push the minute hand round and the hour hand follows, 12 to 1, with the gears showing through the face. Plate 1 is put together for Try it; plate 2 is laid flat to print"),
+    ("Tick-tock tester (to print and try)", "The part of a clock that ticks: a pendulum lets a wheel go one tooth at a time, driven by a weight on a thread. Hangs on a wall. Plate 1 is put together; plate 2 is laid flat to print"),
 ];
 
 fn extra(key: &str, p: Vec<f64>, text: &str) -> Shape {
@@ -259,6 +260,17 @@ pub fn build(i: usize) -> Document {
             doc.add_plate();
             doc.switch_plate(1);
             let _ = clock.build(&mut doc, &mut cache);
+            crate::mechanism::lay_flat(&mut doc, &mut cache);
+            doc.switch_plate(0);
+        }
+        12 => {
+            let ticker = crate::ticker::Ticker::default();
+            let mut cache = crate::scene::MeshCache::default();
+            let _ = ticker.build(&mut doc, &mut cache);
+            // plate 2: the same parts taken apart and laid flat, ready to print
+            doc.add_plate();
+            doc.switch_plate(1);
+            let _ = ticker.build(&mut doc, &mut cache);
             crate::mechanism::lay_flat(&mut doc, &mut cache);
             doc.switch_plate(0);
         }

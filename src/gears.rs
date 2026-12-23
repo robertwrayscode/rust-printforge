@@ -220,7 +220,7 @@ impl GearTrain {
 
 /// Is there a gear from a gear train or a clock in the design?
 pub fn has_gears(doc: &Document) -> bool {
-    doc.objects.iter().any(|o| matches!(&o.kind, Kind::Shape(Shape::Extra { key, .. }) if key == "step_gear" || key.starts_with("clock_")))
+    doc.objects.iter().any(|o| matches!(&o.kind, Kind::Shape(Shape::Extra { key, .. }) if key == "step_gear" || key.starts_with("clock_") || key.starts_with("tick_")))
 }
 
 #[cfg(test)]

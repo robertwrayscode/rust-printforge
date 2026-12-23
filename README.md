@@ -107,6 +107,8 @@ own settings in the Inspector:
   (12 to 1, like a clock's hands), or ask the AI helper for any other ratio.
 - **Clock hands:** a clock face with an hour and a minute hand on one centre and the 12 to 1 gears
   behind it. Push the minute hand and the hour hand follows. One template, or ask the AI helper.
+- **Tick-tock tester:** a pendulum, a ticking wheel and a weight on a thread, to hang on a wall.
+  The first step towards a clock that runs by itself.
 
 ### Helpers
 - **Try it:** see moving parts move before you print. RoboForge takes the design apart into its

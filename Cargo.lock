@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "roboforge"
-version = "1.38.0"
+version = "1.39.0"
 dependencies = [
  "arboard",
  "boolmesh",

@@ -493,6 +493,22 @@ pub const SECTIONS: &[Section] = &[
                 keywords: "clock hands hour minute face dial time gears watch telling time teach",
             },
             Feature {
+                title: "Tick-tock tester",
+                what: "The part of a clock that keeps time: a pendulum lets a toothed wheel go one tooth for each full swing, and a cup of coins on a thread keeps it going. It has no hands. Print it to see that it ticks before a whole clock is built round it.",
+                steps: &[
+                    "File > New from template > Tick-tock tester. Plate 2 has every part laid flat to print, with no supports.",
+                    "Tie about 1 m of thread through the small hole in the ticking wheel's rim, wind it clockwise round the drum, and tie the weight cup on the end.",
+                    "Put the wheel on its pin with a cap. Hang the anchor on the notched post, push the pendulum onto the front of it, and add a cap.",
+                    "Fill the pendulum's pockets with coins, then add the cover and the last cap.",
+                    "Screw the back plate to the wall by the top hole. Tilt it until the tick and the tock sound even, then add the bottom screw.",
+                    "Put about 15 quarters (85 g) in the cup, pull the pendulum about 3 cm to one side and let go. Add weight if it stops.",
+                ],
+                tip: "Try it can check that nothing catches, but not weight or rubbing. Smooth the anchor's two ends and the wheel's tips if it sticks.",
+                go: Go::Library("Moving"),
+                clip: None,
+                keywords: "tick tock pendulum escapement clock weight swing anchor escape wheel time",
+            },
+            Feature {
                 title: "Mechanism kit (cranks and link bars)",
                 what: "Four parts that fit each other, for making things that move: a Crank wheel (a wheel with an off-centre pin), Link bars (rods and levers), Pivot pegs (a pin to turn on) and Push caps (to keep parts on). A turning wheel pushes a link back and forth, which is how toy legs walk and wings flap.",
                 steps: &[

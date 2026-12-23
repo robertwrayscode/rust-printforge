@@ -88,6 +88,12 @@ pub const EXTRAS: &[Extra] = &[
     Extra { key: "clock_hand", name: "Clock hand", category: "Moving parts", params: &[choice("hand", &["Hour", "Minute"], 0.0), num("length (mm)", 25.0, 80.0, 42.0)], text: None, help: "Pushes onto the Clock hour gear's sleeve or the Clock minute gear's rod. The hole has two flat sides so the hand can't slip round." },
     Extra { key: "clock_minute_gear", name: "Clock minute gear", category: "Moving parts", params: &[num("tooth size", 1.0, 1.2, 1.0)], text: None, help: "20 teeth, with a rod up the middle that carries the minute hand. It turns a Step gear (60 teeth with 16 on top), which turns the Clock hour gear." },
     Extra { key: "clock_hour_gear", name: "Clock hour gear", category: "Moving parts", params: &[num("tooth size", 1.0, 1.2, 1.0)], text: None, help: "64 teeth, with a sleeve that fits round the Clock minute gear's rod and carries the hour hand. It goes round once for 12 turns of the minute gear." },
+    Extra { key: "tick_wheel", name: "Ticking wheel", category: "Moving parts", params: &[], text: None, help: "A clock's escape wheel: 22 leaning teeth and a drum for the weight's thread. The Clock anchor lets one tooth past for each full swing of the pendulum. For the whole set, use File > New from template > Tick-tock tester." },
+    Extra { key: "tick_anchor", name: "Clock anchor", category: "Moving parts", params: &[], text: None, help: "Rocks with the pendulum. Its two ends take turns stopping the Ticking wheel. It hangs on a knife edge on the back plate's notched post, and the pendulum pushes onto its front." },
+    Extra { key: "tick_pendulum", name: "Clock pendulum", category: "Moving parts", params: &[], text: None, help: "Swings over and back about once a second. Fill the three pockets with coins: a heavier pendulum keeps going more easily." },
+    Extra { key: "tick_cover", name: "Coin cover", category: "Moving parts", params: &[], text: None, help: "Keeps the coins in the Clock pendulum. Held on by a Push cap." },
+    Extra { key: "weight_cup", name: "Weight cup", category: "Moving parts", params: &[], text: None, help: "Hangs on a thread and drives the Ticking wheel. Put coins in until the clock keeps going." },
+    Extra { key: "tick_back", name: "Ticker back plate", category: "Moving parts", params: &[], text: None, help: "Screws to the wall. Holds the Ticking wheel's pin and the notched post the Clock anchor rocks on." },
     // ---- signs
     Extra { key: "name_plate", name: "Name plate / sign", category: "Signs & labels", params: &[num("width (mm)", 60.0, 250.0, 140.0), num("height (mm)", 25.0, 90.0, 45.0), colour("text colour", 1.0), choice("mounting", &["None", "Two screws"], 1.0)], text: Some("Robert Wray"), help: "Raised border and text in a second colour." },
     Extra { key: "bin_label", name: "Clip-on bin label", category: "Signs & labels", params: &[num("width (mm)", 20.0, 80.0, 38.0), num("wall (mm)", 0.8, 3.0, 1.2), colour("text colour", 1.0)], text: Some("SCREWS"), help: "Clips over a bin or box wall: set 'wall' to the wall thickness. Prints standing up, as shown." },
@@ -112,6 +118,19 @@ pub fn values(key: &str, p: &[f64]) -> Vec<f64> {
 }
 
 pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
+    let m = raw(key, p, text)?;
+    // sit on the plate, centred
+    let b = m.bounds();
+    Some(moved(m, DVec3::new(-b.center().x, -b.center().y, -b.min.z)))
+}
+
+/// Parts are placed by the middle of their outline: this is where that is, measured from the
+/// point the part is drawn about (usually what it turns on).
+pub fn middle(key: &str, p: &[f64]) -> DVec2 {
+    raw(key, p, "").map(|m| m.bounds().center().truncate()).unwrap_or_default()
+}
+
+fn raw(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
     let v = values(key, p);
     let m = match key {
         "headphone_hanger" => headphone_hanger(v[0], v[1], v[2]),
@@ -144,6 +163,12 @@ pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
         "clock_hand" => clock_hand(v[0] > 0.5, v[1]),
         "clock_minute_gear" => clock_minute_gear(v[0]),
         "clock_hour_gear" => clock_hour_gear(v[0]),
+        "tick_wheel" => tick_wheel(),
+        "tick_anchor" => tick_anchor(),
+        "tick_pendulum" => tick_pendulum(),
+        "tick_cover" => tick_cover(),
+        "weight_cup" => weight_cup(),
+        "tick_back" => tick_back(),
         "name_plate" => name_plate(v[0], v[1], v[2] as u8, v[3] > 0.5, text),
         "bin_label" => bin_label(v[0], v[1], v[2] as u8, text),
         "braille" => braille(text, v[0] as u8),
@@ -152,9 +177,7 @@ pub fn build(key: &str, p: &[f64], text: &str) -> Option<Mesh> {
     if m.tris.is_empty() {
         return None;
     }
-    // sit on the plate, centred
-    let b = m.bounds();
-    Some(moved(m, DVec3::new(-b.center().x, -b.center().y, -b.min.z)))
+    Some(m)
 }
 
 // ------------------------------------------------------------------ helpers
@@ -1320,6 +1343,152 @@ fn clock_face(size: f64, open: bool, col: u8) -> Mesh {
         }
     }
     union(solids)
+}
+
+// ---- tick-tock tester: see ticker.rs for how these go together
+
+const TICK_R: f64 = 46.0;
+/// How far above the ticking wheel's pin the anchor rocks: lines from there just graze the wheel.
+pub const TICK_ANCHOR_Y: f64 = TICK_R * std::f64::consts::SQRT_2;
+/// From the point the pendulum rocks on to the middle of its weight.
+pub const TICK_LENGTH: f64 = 250.0;
+// heights above the wall
+const TICK_PLATE: f64 = 5.0;
+pub const TICK_WHEEL_Z: f64 = TICK_PLATE - 0.01 + 2.0 + 0.3;
+const TICK_WHEEL_H: f64 = 16.0;
+pub const TICK_WHEEL_CAP_Z: f64 = TICK_WHEEL_Z - 0.31 + TICK_WHEEL_H + PIN_PLAY;
+pub const TICK_ANCHOR_Z: f64 = 6.5;
+pub const TICK_ROD_Z: f64 = 28.0;
+const TICK_ROD_T: f64 = 5.0;
+const TICK_BOB_H: f64 = 12.0;
+pub const TICK_COVER_Z: f64 = TICK_ROD_Z + TICK_BOB_H;
+pub const TICK_BOB_CAP_Z: f64 = TICK_COVER_Z + 2.0;
+pub const TICK_POST_CAP_Z: f64 = TICK_ROD_Z + TICK_ROD_T + PIN_PLAY;
+/// The cap's pin is this far below the point the pendulum rocks on.
+pub const TICK_TIP_Y: f64 = -2.8;
+const TICK_BOSS: f64 = 17.0;
+
+/// One tooth of the ticking wheel, pointing up (+Y) with the wheel turning clockwise. Only its
+/// tip ever touches: both sides lean back from it. `fat` = how much too big it came out.
+pub fn tick_tooth(fat: f64) -> [DVec2; 4] {
+    let (r, root) = (TICK_R + fat * 0.5, TICK_R - 9.0);
+    [DVec2::new(-1.2 + fat, root), DVec2::new(0.5 + fat, r), DVec2::new(-0.5 - fat, r), DVec2::new(-3.4 - fat, root)]
+}
+
+/// The two working ends of the anchor (left, right), about the point it rocks on. Each is a
+/// slice of a ring round that point, 2.8 mm thick, with a slanted end: the round face stops a
+/// tooth for 1 degree or more of swing, then the tooth pushes the slant aside for 4 degrees.
+pub fn tick_pallets(fat: f64) -> [Vec<DVec2>; 2] {
+    let (ro, ri) = (TICK_R + 1.4 + fat, TICK_R - 1.4 - fat);
+    let more = (fat / TICK_R).to_degrees();
+    let at = |r: f64, a: f64| DVec2::from_angle(a.to_radians()) * r;
+    let (shallow, deep) = (225.0 - 2.0 + 1.0 + more, 225.0 + 2.0 + 1.0 + more);
+    let steps = |r: f64, a: f64, b: f64| (0..=12).map(move |i| at(r, a + (b - a) * i as f64 / 12.0));
+    let left: Vec<DVec2> = steps(ro, 212.0, shallow).chain(steps(ri, deep, 212.0)).collect();
+    // the right end is stopped on its inside face, so there the slant goes the other way
+    let right: Vec<DVec2> = steps(ro, 540.0 - deep, 328.0).chain(steps(ri, 328.0, 540.0 - shallow)).collect();
+    [left, right]
+}
+
+fn tick_wheel() -> Mesh {
+    let n = 22;
+    let mut pts = vec![];
+    for k in 0..n {
+        let q = DVec2::from_angle(TAU * k as f64 / n as f64);
+        pts.extend(tick_tooth(0.0).map(|p| q.rotate(p)));
+    }
+    let drum = 10.0;
+    let solids = vec![
+        prism2d(pts, 0.0, 5.0),
+        // drum for the thread, with a rim that slopes out so it prints without support
+        rev(&[(0.0, 4.99), (drum, 4.99), (drum, 11.0), (drum + 4.0, 15.0), (drum + 4.0, TICK_WHEEL_H), (0.0, TICK_WHEEL_H)], 64),
+    ];
+    let mut holes = vec![cyl_z(0.0, 0.0, 2.5 + crate::parts::pip_gap(), -1.0, TICK_WHEEL_H + 1.0, 48), cyl_z(0.0, drum + 1.9, 1.0, 8.0, TICK_WHEEL_H + 1.0, 20)];
+    for i in 0..5 {
+        let c = DVec2::from_angle(TAU * i as f64 / 5.0) * 23.5;
+        holes.push(cyl_z(c.x, c.y, 8.5, -1.0, 6.0, 48));
+    }
+    cut(union(solids), holes)
+}
+
+/// The hole the anchor and pendulum hang by: round, but with a knife edge pointing down into
+/// the middle that sits in the notch of the post.
+fn knife_hole(z0: f64, z1: f64) -> Mesh {
+    let mut pts = arc(0.0, 0.0, 5.0 + crate::parts::pip_gap() + 0.1, (120.0f64).to_radians(), (420.0f64).to_radians(), 60);
+    pts.push(DVec2::new(0.0, 0.1));
+    prism2d(pts, z0, z1)
+}
+
+fn tick_anchor() -> Mesh {
+    let t = 7.0;
+    let boss = TICK_ROD_Z - TICK_ANCHOR_Z;
+    let top = boss + TICK_ROD_T;
+    let mut solids = vec![cut(cyl_z(0.0, 0.0, TICK_BOSS / 2.0, 0.0, top, 64), key_flats(TICK_BOSS, boss, top + 1.0, 0.0))];
+    let at = |r: f64, a: f64| DVec2::from_angle(a.to_radians()) * r;
+    for (end, side) in tick_pallets(0.0).into_iter().zip([1.0, -1.0]) {
+        solids.push(prism2d(end, 0.0, t));
+        // a thick arm out to it, staying clear of the wheel
+        let a = |deg: f64| if side > 0.0 { deg } else { 540.0 - deg };
+        let mut arm = vec![at(4.0, a(130.0)), at(47.4, a(203.0)), at(47.4, a(208.0)), at(47.4, a(213.0)), at(47.2, a(217.0)), at(41.0, a(217.0)), at(38.0, a(211.0)), at(8.0, a(260.0))];
+        if side < 0.0 {
+            arm.reverse();
+        }
+        solids.push(prism2d(arm, 0.0, t));
+    }
+    cut(union(solids), vec![knife_hole(-1.0, top + 1.0)])
+}
+
+fn tick_pendulum() -> Mesh {
+    let press = crate::settings::fit_gap().unwrap_or(0.2).clamp(0.05, 0.4) * 0.5;
+    let t = TICK_ROD_T;
+    let y = -TICK_LENGTH;
+    let hole = cut(cyl_z(0.0, 0.0, TICK_BOSS / 2.0 + press, -1.0, t + 1.0, 64), key_flats(TICK_BOSS, -2.0, t + 2.0, press));
+    let rod = cut(union(vec![cyl_z(0.0, 0.0, 13.0, 0.0, t, 64), cube(DVec3::new(-4.5, y, 0.0), DVec3::new(4.5, 0.0, t))]), vec![hole]);
+    let pockets = (0..3).map(|i| {
+        let c = DVec2::from_angle(PI / 2.0 + TAU * i as f64 / 3.0) * 17.0;
+        cyl_z(c.x, y + c.y, 13.0, 1.6, TICK_BOB_H + 1.0, 64)
+    }).collect();
+    let bob = cyl_z(0.0, y, 32.5, 0.0, TICK_BOB_H, 96);
+    // room for the cover, then the tip for its cap
+    union(vec![cut(union(vec![rod, bob]), pockets), cyl_z(0.0, y, 1.6, TICK_BOB_H - 0.01, TICK_BOB_H + 2.0 + CAP_T, 32)])
+}
+
+fn tick_cover() -> Mesh {
+    cut(cyl_z(0.0, 0.0, 32.5, 0.0, 2.0, 96), vec![cyl_z(0.0, 0.0, 1.6 + 0.3, -1.0, 3.0, 32)])
+}
+
+fn weight_cup() -> Mesh {
+    let (w, d, h) = (30.0, 18.0, 56.0); // two stacks of eight quarters
+    let body = cube(DVec3::new(-w / 2.0, -d / 2.0, 0.0), DVec3::new(w / 2.0, d / 2.0, h));
+    let inside = cube(DVec3::new(-w / 2.0 + 1.8, -d / 2.0 + 1.8, 1.8), DVec3::new(w / 2.0 - 1.8, d / 2.0 - 1.8, h + 1.0));
+    // diamond holes for the thread, so their tops print without support
+    cut(body, vec![inside, yz_extrude(vec![poly(&[(0.0, h - 6.5), (1.2, h - 4.5), (0.0, h - 2.5), (-1.2, h - 4.5)])], 2.0 * w)])
+}
+
+fn tick_back() -> Mesh {
+    let (y0, y1) = (-64.0, 93.0);
+    let t = TICK_PLATE;
+    let plate = moved(rrect(44.0, y1 - y0, t, 8.0), DVec3::new(0.0, (y0 + y1) / 2.0, 0.0));
+    let y = TICK_ANCHOR_Y;
+    let top = TICK_POST_CAP_Z;
+    // the post: round, with a wide notch down from the top to the point the knife edge rocks on
+    let mut post = arc(0.0, y, 5.0, (140.0f64).to_radians(), (400.0f64).to_radians(), 52);
+    post.push(DVec2::new(0.0, y));
+    let slot = 7.0;
+    let holes = vec![
+        countersink(0.0, 85.0, t, 2.2),
+        // the bottom screw goes in a slot, so the plate can be tilted first
+        cube(DVec3::new(-slot, -57.0 - 2.2, -1.0), DVec3::new(slot, -57.0 + 2.2, t + 1.0)),
+        cyl_z(-slot, -57.0, 2.2, -1.0, t + 1.0, 24),
+        cyl_z(slot, -57.0, 2.2, -1.0, t + 1.0, 24),
+    ];
+    union(vec![
+        cut(plate, holes),
+        moved(pivot_peg(5.0, TICK_WHEEL_H), DVec3::new(0.0, 0.0, t - 0.01)),
+        cyl_z(0.0, y, 8.0, t - 0.01, TICK_ANCHOR_Z - 0.4, 48),
+        prism2d(post, t - 0.01, top),
+        cyl_z(0.0, y + TICK_TIP_Y, tip_r(5.0), top - 0.01, top + CAP_T, 32),
+    ])
 }
 
 // ------------------------------------------------------------------ signs

@@ -2,6 +2,19 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.39.0 — 2026-12-23
+- **Tick-tock tester.** The part of a clock that keeps time, to print and try before a whole
+  clock is built round it. A pendulum lets a toothed wheel go one tooth for each full swing, and
+  a cup of coins on a thread keeps it going.
+  - **File > New from template > Tick-tock tester.** Plate 1 is put together, plate 2 is laid
+    flat to print, with no supports. Or ask the AI helper for something that ticks.
+  - The pendulum rocks on a printed knife edge, which rubs far less than a pin.
+  - The shapes are checked for prints that come out 0.15 mm fat or thin, and pins 0.4 mm out
+    of place: one tooth goes by each time, and the wheel is never pushed back.
+  - It hasn't been test printed yet. Try it can't check weight or rubbing.
+- New parts in the mechanism kit: Ticking wheel, Clock anchor, Clock pendulum, Coin cover,
+  Weight cup and Ticker back plate.
+
 ## 1.38.0 — 2026-12-23
 - **Clock hands.** A clock face with an hour hand and a minute hand on one centre. Push the
   minute hand round and the hour hand moves on one hour for each turn.
