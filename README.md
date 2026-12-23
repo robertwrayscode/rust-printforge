@@ -94,6 +94,11 @@ own settings in the Inspector:
 - **Logo from SVG:** multi-colour logos, one filament per SVG colour.
 
 ### Helpers
+- **Try it:** see moving parts move before you print. RoboForge takes the design apart into its
+  separate pieces, finds the joints (a pin in a hole, a ring in a groove, a ball in a cup) and
+  shows how far each part turns, swings or slides and what stops it. Turning a gear turns the
+  gears it meshes with. Pieces of a print-in-place part that sit too close to print apart are
+  flagged and coloured in. It goes by shapes and gaps only, not by strength or springiness.
 - **Make it printable** (best face down, onto the plate, spread out, checked), **Overhangs** view with a rough support preview,
   drag-and-drop files, **Open recent**, auto-save with crash recovery.
 
@@ -151,6 +156,7 @@ Ctrl on Windows = Cmd on Mac.
 
 ```
 roboforge check model.3mf            # printability report; exit code 1 if errors
+roboforge tryit design.pforge        # moving parts: how far each goes, what's stuck; exit code 1 if anything is
 roboforge export design.pforge out.3mf   # Bambu H2C project (add --generic for standard 3MF)
 roboforge export design.pforge out.stl
 roboforge demo sample.pforge         # sample multi-colour project

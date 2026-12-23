@@ -2,6 +2,29 @@
 
 The version shows in the window title and the status bar, and in the download file names.
 
+## 1.31.0 — 2026-12-22
+- **▶ Try it** (new button at the right of the ribbon, also View → Try it…): see whether a
+  design works before you print it.
+  - RoboForge takes the design apart into its separate solid pieces and finds the joints
+    between them from the shapes alone: a pin in a hole, a ring in a groove, a cone pin in its
+    socket, a ball in a cup.
+  - Each moving part is listed with how far it goes and what stops it: "swings 280°, stops
+    against the other leaf", "turns all the way round", "slides 15 mm", "lifts straight off".
+    Click one to watch it move; drag the part itself, or the slider, to move it by hand.
+    The spot where it stops is coloured orange.
+  - Moving one part pushes the parts it touches round their own joints, so **turning a gear
+    turns the gears it meshes with** and you can check a whole gear train.
+  - Pieces of a print-in-place part that sit too close to print apart ("will print stuck
+    together", "may print stiff") and parts that run into each other are listed under
+    **to fix before printing**, with the spot coloured pink. The gaps come from your Fit test
+    result if you have set one.
+  - It looks at parts where they sit, so put gears on their posts and lids on their boxes
+    first. Print-in-place parts (hinge, flexi chain, spinner, joints, slide bolt) are ready
+    as they are.
+  - It goes by shapes and gaps. It can't tell how strong, bendy or springy the print will be.
+- Command line: `roboforge tryit <file>` prints the same findings as text.
+- Help → Feature guide has a new **Try it** entry with a short video.
+
 ## 1.30.1 — 2026-12-01
 - **Menus show their keyboard shortcuts**: Undo Ctrl+Z, Redo Ctrl+Y, Copy, Paste,
   Duplicate, Delete, Select all, Save Ctrl+S, Fit all F (⌘ instead of Ctrl on a Mac).

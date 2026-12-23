@@ -16,6 +16,7 @@ pub mod materials;
 pub mod printer;
 pub mod templates;
 pub mod tools;
+pub mod tryit;
 pub mod my_parts;
 pub mod sculpt;
 pub mod mesh;
@@ -48,7 +49,7 @@ use std::path::PathBuf;
 
 fn usage() {
     eprintln!(
-        "RoboForge {}\n\nUsage:\n  roboforge [project.pforge | model.stl/.obj/.3mf]   open the editor\n  roboforge check <file>                            print a printability report\n  roboforge export <in> <out.3mf|.stl|.obj> [--generic]\n                                                     convert / export (3MF = Bambu H2C project unless --generic)\n  roboforge demo <out.pforge>                        write a sample multi-colour project",
+        "RoboForge {}\n\nUsage:\n  roboforge [project.pforge | model.stl/.obj/.3mf]   open the editor\n  roboforge check <file>                            print a printability report\n  roboforge tryit <file>                            find the moving parts and say how far each one goes\n  roboforge export <in> <out.3mf|.stl|.obj> [--generic]\n                                                     convert / export (3MF = Bambu H2C project unless --generic)\n  roboforge demo <out.pforge>                        write a sample multi-colour project",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -76,7 +77,7 @@ fn attach_console() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
-    if matches!(args.first().map(|s| s.as_str()), Some("check" | "export" | "demo" | "parts-sheet" | "--help" | "-h")) {
+    if matches!(args.first().map(|s| s.as_str()), Some("check" | "tryit" | "export" | "demo" | "parts-sheet" | "--help" | "-h")) {
         attach_console();
     }
     match args.first().map(|s| s.as_str()) {
@@ -99,6 +100,20 @@ fn main() {
                 println!("[{:?}] {} — {} ({} faces)", i.severity, i.title, i.detail, i.tris.len());
             }
             if r.issues.iter().any(|i| i.severity == check::Severity::Error) {
+                std::process::exit(1);
+            }
+        }
+        Some("tryit") if args.len() >= 2 => {
+            let doc = load_any(std::path::Path::new(&args[1])).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(2)
+            });
+            let mut cache = scene::MeshCache::default();
+            let r = tryit::run(tryit::Input::from_doc(&doc, &mut cache, &[]), &tryit::Progress::default());
+            for l in r.lines() {
+                println!("{l}");
+            }
+            if !r.close.is_empty() {
                 std::process::exit(1);
             }
         }

@@ -440,6 +440,8 @@ pub struct App {
     guide: GuideState,
     fixw: FixWalk,
     asm: Option<AsmView>,
+    /// Try it: the moving-parts view, while it's open
+    tryit: Option<TryView>,
     screenshot: Option<(PathBuf, u32)>,
 }
 
@@ -587,6 +589,7 @@ impl App {
             guide: GuideState::default(),
             fixw: FixWalk::default(),
             asm: None,
+            tryit: None,
             screenshot: screenshot.map(|p| (p, 0)),
         }
     }
@@ -3018,6 +3021,11 @@ impl App {
             self.rebuild_batches();
             return;
         }
+        if self.tryit.as_ref().is_some_and(|t| t.report.is_some()) {
+            self.tryit_entries();
+            self.rebuild_batches();
+            return;
+        }
         let mut old: HashMap<u64, Entry> = self.entries.drain(..).map(|e| (e.id, e)).collect();
         for o in self.doc.objects.clone() {
             if !o.visible {
@@ -3130,6 +3138,40 @@ impl App {
                             overlay.tri(a.as_vec3(), b.as_vec3(), c.as_vec3(), [1.0, 0.1, 0.6, 1.0]);
                         }
                     }
+                }
+            }
+        }
+        // Try it: the part being moved, the line it turns about, and what's in the way
+        if let Some((t, r)) = self.tryit.as_ref().and_then(|t| t.report.as_ref().map(|r| (t, r))) {
+            let entry = |i: usize| self.entries.iter().find(|e| e.id == TRY_ID + i as u64);
+            let mut paint = |i: usize, tris: &[u32], col: [f32; 4]| {
+                if let Some(e) = entry(i) {
+                    for &k in tris {
+                        if (k as usize) < e.mesh.tris.len() {
+                            let [a, b, c] = e.mesh.tri_points(k as usize);
+                            overlay.tri(a.as_vec3(), b.as_vec3(), c.as_vec3(), col);
+                        }
+                    }
+                }
+            };
+            if let Some(c) = t.close.and_then(|c| r.close.get(c)) {
+                paint(c.a, &c.tris_a, [1.0, 0.1, 0.6, 1.0]);
+                paint(c.b, &c.tris_b, [1.0, 0.1, 0.6, 1.0]);
+            }
+            if let Some(m) = t.motion.and_then(|m| r.motions.get(m)) {
+                let stop = if m.full { None } else if (t.q - m.hi).abs() < 0.5 { m.stop_hi.as_ref() } else if (t.q - m.lo).abs() < 0.5 { m.stop_lo.as_ref() } else { None };
+                if let Some(s) = stop {
+                    paint(s.piece, &s.tris, [1.0, 0.55, 0.1, 1.0]);
+                }
+                for (k, &i) in std::iter::once(&m.piece).chain(&m.carried).chain(&m.driven).enumerate() {
+                    if let Some(e) = entry(i) {
+                        let driven = k > m.carried.len();
+                        box_lines(&mut lines, e.mesh.bounds(), if driven { [0.95, 0.7, 0.2, 0.9] } else { [0.1, 0.45, 0.95, 1.0] });
+                    }
+                }
+                if let crate::tryit::Joint::Turn { pivot, axis } = m.joint {
+                    let len = r.pieces[m.piece].bounds.size().length() * 0.6 + 6.0;
+                    lines.line((pivot - axis * len).as_vec3(), (pivot + axis * len).as_vec3(), [1.0, 0.3, 0.75, 1.0]);
                 }
             }
         }
@@ -4682,6 +4724,7 @@ impl App {
                 self.geometry_dirty = true;
             }
             Go::Check => self.start_check(),
+            Go::TryIt => self.enter_tryit(),
             Go::MakePrintable => self.make_printable(),
             Go::Library(k) => self.lib_jump = Some(k.to_string()),
             Go::BigPrint => {
@@ -6012,6 +6055,15 @@ impl App {
                     self.fit_view(false);
                     ui.close();
                 }
+                if self.tryit.is_some() {
+                    if ui.button("Back to designing (close Try it)").clicked() {
+                        self.leave_tryit();
+                        ui.close();
+                    }
+                } else if self.asm.is_none() && ui.button("Try it…").on_hover_text("See your moving parts move before you print").clicked() {
+                    self.enter_tryit();
+                    ui.close();
+                }
                 if self.asm.is_some() {
                     if ui.button("Close the assembly map").clicked() {
                         self.leave_assembly();
@@ -6096,6 +6148,8 @@ impl App {
         egui::ScrollArea::horizontal().id_salt("ribbon").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let trying = self.tryit.is_some();
+                ui.add_enabled_ui(!trying, |ui| {
                 let mut tool = self.tool;
                 let pick = |ui: &mut egui::Ui, t: Tool, icon: Icon, label: &str, tip: &str, tool: &mut Tool| {
                     if tile(ui, icon, label, *tool == t, true).on_hover_text(tip).clicked() {
@@ -6191,6 +6245,17 @@ impl App {
                             self.start_preview();
                         }
                         self.geometry_dirty = true;
+                    }
+                });
+                }); // everything above is switched off while parts are being tried
+                divider(ui);
+                group(ui, "Test", |ui| {
+                    if tile(ui, Icon::TryIt, "Try it", trying, true).on_hover_text("See your moving parts move before you print: what turns, swings or slides, how far it goes, and anything that would print stuck. Click again to go back to designing.").clicked() {
+                        if trying {
+                            self.leave_tryit();
+                        } else {
+                            self.enter_tryit();
+                        }
                     }
                 });
             });
@@ -6925,6 +6990,10 @@ impl App {
     }
 
     fn right_panel(&mut self, ui: &mut egui::Ui) {
+        if self.tryit.is_some() {
+            egui::ScrollArea::vertical().show(ui, |ui| self.tryit_panel(ui));
+            return;
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             if self.preview.is_some() {
                 self.preview_panel(ui);
@@ -7593,6 +7662,10 @@ impl App {
     fn viewport(&mut self, ui: &mut egui::Ui) {
         if self.asm.is_some() {
             self.asm_viewport(ui);
+            return;
+        }
+        if self.tryit.is_some() {
+            self.tryit_viewport(ui);
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -8630,6 +8703,17 @@ impl App {
             }
             return;
         }
+        if self.tryit.is_some() {
+            let (esc, space) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Space)));
+            if esc {
+                self.leave_tryit();
+            } else if space {
+                if let Some(t) = self.tryit.as_mut() {
+                    t.playing = !t.playing && t.motion.is_some();
+                }
+            }
+            return;
+        }
         let mut nudge = DVec3::ZERO;
         let mut print_now = false;
         let step = if self.snap > 0.0 { self.snap } else { 1.0 };
@@ -9370,6 +9454,7 @@ impl eframe::App for App {
             self.fit_view(true);
         }
         self.poll_check();
+        self.poll_tryit(&ctx);
         self.poll_update(&ctx);
         self.poll_big();
         self.poll_big_load();
@@ -9400,7 +9485,11 @@ impl eframe::App for App {
                 });
             });
         });
-        egui::Panel::left("left").resizable(true).default_size(240.0).show(ui, |ui| self.left_panel(ui));
+        egui::Panel::left("left").resizable(true).default_size(240.0).show(ui, |ui| {
+            // nothing is added or changed while parts are being tried
+            let on = self.tryit.is_none();
+            ui.add_enabled_ui(on, |ui| self.left_panel(ui));
+        });
         egui::Panel::right("right").resizable(true).default_size(300.0).show(ui, |ui| self.right_panel(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui));
         self.windows(&ctx);
@@ -9488,11 +9577,496 @@ impl App {
                 self.geometry_dirty = true;
             }
         }
+        if frame == 7 {
+            if let Ok(v) = std::env::var("ROBOFORGE_SHOT_TRYIT") {
+                if self.tryit.is_none() {
+                    self.enter_tryit();
+                }
+                if self.tryit.as_ref().is_some_and(|t| t.rx.is_some()) {
+                    // still working it out: wait here
+                    ctx.request_repaint();
+                    return;
+                }
+                // "<part number>,<how far along, 0 to 1>" picks a moving part and stops it there
+                let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                if let Some(t) = self.tryit.as_mut() {
+                    t.playing = false;
+                    if let (Some(r), true) = (t.report.clone(), p.len() >= 2) {
+                        if let Some(m) = r.motions.get(p[0] as usize) {
+                            t.motion = Some(p[0] as usize);
+                            t.close = None;
+                            t.q = if m.full { 360.0 * p[1] } else { m.lo + (m.hi - m.lo) * p[1] };
+                        }
+                    }
+                }
+                self.geometry_dirty = true;
+            }
+        }
         if frame == 10 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         self.screenshot = Some((path, frame + 1));
         ctx.request_repaint();
+    }
+}
+
+// ------------------------------------------------------------------ try it
+
+/// Entry ids for pieces in the Try it view (well clear of real object ids).
+const TRY_ID: u64 = 1 << 40;
+
+/// Try it: the design taken apart into its pieces, with the moving ones ready to move.
+struct TryView {
+    progress: Arc<crate::tryit::Progress>,
+    rx: Option<mpsc::Receiver<crate::tryit::Report>>,
+    report: Option<Arc<crate::tryit::Report>>,
+    /// the moving part being tried, and how far along its travel it is (degrees or mm)
+    motion: Option<usize>,
+    q: f64,
+    playing: bool,
+    dir: f64,
+    /// the problem being shown
+    close: Option<usize>,
+    /// the part is being dragged with the mouse
+    grab: bool,
+    /// only the selected parts were looked at
+    only_selected: bool,
+    edits: u64,
+    /// the view and selection to go back to
+    saved: Camera,
+    saved_sel: Vec<u64>,
+}
+
+impl App {
+    fn enter_tryit(&mut self) {
+        if self.tryit.is_none() && self.asm.is_none() {
+            self.start_tryit(vec![]);
+        }
+    }
+
+    fn start_tryit(&mut self, only: Vec<u64>) {
+        let input = crate::tryit::Input::from_doc(&self.doc, &mut self.cache, &only);
+        if input.objects.is_empty() {
+            self.status = "Nothing to try yet: add a part first.".into();
+            return;
+        }
+        let progress = Arc::new(crate::tryit::Progress::default());
+        let (tx, rx) = mpsc::channel();
+        let p = progress.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::tryit::run(input, &p));
+        });
+        let (saved, saved_sel) = match self.tryit.take() {
+            Some(t) => (t.saved, t.saved_sel),
+            None => (self.camera.clone(), std::mem::take(&mut self.selection)),
+        };
+        self.preview = None;
+        self.leave_fix();
+        self.set_tool(Tool::Select);
+        self.tryit = Some(TryView { progress, rx: Some(rx), report: None, motion: None, q: 0.0, playing: false, dir: 1.0, close: None, grab: false, only_selected: !only.is_empty(), edits: self.edits, saved, saved_sel });
+        self.geometry_dirty = true;
+        self.status = "Try it: working out how your parts move…".into();
+    }
+
+    fn leave_tryit(&mut self) {
+        if let Some(t) = self.tryit.take() {
+            t.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.camera = t.saved;
+            self.selection = t.saved_sel.into_iter().filter(|id| self.doc.find(*id).is_some()).collect();
+            self.status = "Back to designing.".into();
+        }
+        self.geometry_dirty = true;
+    }
+
+    /// Pick up the result when it's ready, and keep a playing part moving.
+    fn poll_tryit(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tryit.as_mut() else { return };
+        if t.edits != self.edits {
+            self.leave_tryit();
+            return;
+        }
+        if let Some(rx) = &t.rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    t.rx = None;
+                    if r.skipped.is_some() && !t.only_selected && !t.saved_sel.is_empty() {
+                        // too much on the plate: try just what was selected
+                        let only = t.saved_sel.clone();
+                        self.start_tryit(only);
+                        return;
+                    }
+                    let b = r.pieces.iter().fold(Aabb::empty(), |b, p| b.union(&p.bounds));
+                    t.close = if r.close.is_empty() { None } else { Some(0) };
+                    t.motion = if r.close.is_empty() && !r.motions.is_empty() { Some(0) } else { None };
+                    t.playing = t.motion.is_some();
+                    t.q = 0.0;
+                    let status = match (r.close.len(), r.motions.len()) {
+                        (0, 0) => "Try it: no moving parts found.".to_string(),
+                        (0, m) => format!("Try it: {m} moving part{} found. Drag one to move it.", if m == 1 { "" } else { "s" }),
+                        (c, _) => format!("Try it: {c} thing{} to fix before printing.", if c == 1 { "" } else { "s" }),
+                    };
+                    t.report = Some(Arc::new(r));
+                    if !b.is_empty() {
+                        self.camera.target = b.center();
+                        self.camera.dist = (b.size().length() * 1.8).max(30.0);
+                    }
+                    self.status = status;
+                    self.geometry_dirty = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.leave_tryit();
+                    self.status = "Try it couldn't finish on this design.".into();
+                    return;
+                }
+            }
+        }
+        let Some(t) = self.tryit.as_mut() else { return };
+        let Some(m) = t.report.as_ref().zip(t.motion).and_then(|(r, m)| r.motions.get(m)) else { return };
+        if t.playing && !t.grab {
+            let dt = ctx.input(|i| i.stable_dt).min(0.05) as f64;
+            let turn = m.joint.is_turn();
+            let speed = if turn { 90.0 } else { ((m.hi - m.lo) / 2.5).max(8.0) };
+            if m.full {
+                t.q = (t.q + speed * dt).rem_euclid(360.0);
+            } else {
+                t.q += t.dir * speed * dt;
+                if t.q >= m.hi {
+                    t.q = m.hi;
+                    t.dir = -1.0;
+                } else if t.q <= m.lo {
+                    t.q = m.lo;
+                    t.dir = 1.0;
+                }
+            }
+            self.geometry_dirty = true;
+            ctx.request_repaint();
+        }
+    }
+
+    /// The pieces where they are at this point in the motion.
+    fn tryit_entries(&mut self) {
+        let Some((r, frame_of, q)) = self.tryit.as_ref().and_then(|t| t.report.clone().map(|r| (r, t.motion, t.q))) else { return };
+        let frame = frame_of.and_then(|m| r.motions.get(m)).and_then(|m| m.frame(q));
+        let mut old: HashMap<u64, Entry> = self.entries.drain(..).map(|e| (e.id, e)).collect();
+        for (i, p) in r.pieces.iter().enumerate() {
+            let pose = frame.and_then(|f| f.poses.iter().find(|x| x.0 == i)).map(|x| x.1);
+            let id = TRY_ID + i as u64;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            use std::hash::{Hash, Hasher};
+            i.hash(&mut h);
+            for v in pose.unwrap_or(DMat4::IDENTITY).to_cols_array() {
+                v.to_bits().hash(&mut h);
+            }
+            let key = h.finish();
+            match old.remove(&id) {
+                Some(e) if e.key == key => self.entries.push(e),
+                _ => {
+                    let mesh = match pose {
+                        Some(m) => p.mesh.transformed(&m),
+                        None => p.mesh.clone(),
+                    };
+                    self.entries.push(Entry { id, key, hole: false, mesh, bvh: None });
+                }
+            }
+        }
+    }
+
+    /// Show a moving part (and set it going), or nothing.
+    fn tryit_show_motion(&mut self, m: Option<usize>) {
+        if let Some(t) = self.tryit.as_mut() {
+            t.motion = m;
+            t.close = None;
+            t.q = 0.0;
+            t.dir = 1.0;
+            t.playing = m.is_some();
+        }
+        self.geometry_dirty = true;
+    }
+
+    /// Show a problem: the two pieces at rest, the tight spot coloured in, the view on it.
+    fn tryit_show_close(&mut self, c: usize) {
+        let Some(t) = self.tryit.as_mut() else { return };
+        let Some(r) = t.report.clone() else { return };
+        let Some(cl) = r.close.get(c) else { return };
+        t.close = Some(c);
+        t.motion = None;
+        t.playing = false;
+        t.q = 0.0;
+        let mut b = Aabb::empty();
+        for (i, tris) in [(cl.a, &cl.tris_a), (cl.b, &cl.tris_b)] {
+            for &k in tris {
+                if (k as usize) < r.pieces[i].mesh.tris.len() {
+                    for p in r.pieces[i].mesh.tri_points(k as usize) {
+                        b.grow(p);
+                    }
+                }
+            }
+        }
+        if !b.is_empty() {
+            self.camera.target = b.center();
+            self.camera.dist = (b.size().length() * 3.0).max(40.0);
+        }
+        self.geometry_dirty = true;
+    }
+
+    /// A piece was clicked: show the way it moves, or the problem it's part of.
+    fn tryit_click(&mut self, piece: usize) {
+        let Some(r) = self.tryit.as_ref().and_then(|t| t.report.clone()) else { return };
+        let now = self.tryit.as_ref().and_then(|t| t.motion);
+        // clicking the same part again steps through its other ways of moving
+        let mine: Vec<usize> = (0..r.motions.len()).filter(|&k| r.motions[k].piece == piece).collect();
+        let pick = match now.and_then(|n| mine.iter().position(|&k| k == n)) {
+            Some(at) if mine.len() > 1 => Some(mine[(at + 1) % mine.len()]),
+            Some(at) => Some(mine[at]),
+            None => mine
+                .first()
+                .copied()
+                .or_else(|| r.motions.iter().position(|m| m.carried.contains(&piece)))
+                .or_else(|| r.motions.iter().position(|m| m.driven.contains(&piece)))
+                .or_else(|| r.motions.iter().position(|m| m.partner == Some(piece))),
+        };
+        match pick {
+            Some(k) => {
+                self.status = r.motion_title(&r.motions[k]);
+                self.tryit_show_motion(Some(k));
+            }
+            None => match r.close.iter().position(|c| c.a == piece || c.b == piece) {
+                Some(c) => self.tryit_show_close(c),
+                None => {
+                    self.status = format!("{} doesn't move.", r.pieces[piece].name);
+                    self.tryit_show_motion(None);
+                }
+            },
+        }
+    }
+
+    fn tryit_viewport(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.last_view_rect = rect;
+        let aspect = (rect.width() / rect.height().max(1.0)) as f64;
+        let renderer = self.renderer.clone();
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| unsafe {
+                renderer.lock().unwrap().paint(painter.gl());
+            })),
+        });
+        self.refresh_world();
+        let ready = self.tryit.as_ref().is_some_and(|t| t.report.is_some());
+        // grab a moving part and drag it along its travel
+        if ready && resp.drag_started_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+            let hit = resp.interact_pointer_pos().and_then(|p| self.pick(rect, p)).map(|h| self.entries[h.entry].id);
+            if let (Some(id), Some(t)) = (hit.filter(|id| *id >= TRY_ID), self.tryit.as_mut()) {
+                let piece = (id - TRY_ID) as usize;
+                let r = t.report.clone().unwrap();
+                let held = |m: &crate::tryit::Motion| m.piece == piece || m.carried.contains(&piece);
+                let k = t.motion.filter(|&k| r.motions.get(k).is_some_and(held)).or_else(|| r.motions.iter().position(held));
+                if let Some(k) = k {
+                    if t.motion != Some(k) {
+                        t.q = 0.0;
+                    }
+                    t.motion = Some(k);
+                    t.close = None;
+                    t.grab = true;
+                    t.playing = false;
+                    self.geometry_dirty = true;
+                }
+            }
+        }
+        if !resp.dragged() {
+            if let Some(t) = self.tryit.as_mut() {
+                t.grab = false;
+            }
+        }
+        let delta = resp.drag_delta();
+        let grabbed = self.tryit.as_ref().is_some_and(|t| t.grab);
+        if grabbed {
+            if let Some(t) = self.tryit.as_mut() {
+                if let Some(m) = t.report.as_ref().zip(t.motion).and_then(|(r, k)| r.motions.get(k)) {
+                    let d = (delta.x - delta.y) as f64;
+                    if m.full {
+                        t.q = (t.q + d * 0.6).rem_euclid(360.0);
+                    } else {
+                        t.q = (t.q + d * (m.hi - m.lo) / 320.0).clamp(m.lo, m.hi);
+                    }
+                    if d != 0.0 {
+                        self.geometry_dirty = true;
+                    }
+                }
+            }
+        } else if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+            self.camera.yaw -= delta.x as f64 * 0.35;
+            self.camera.pitch = (self.camera.pitch + delta.y as f64 * 0.35).clamp(-89.9, 89.9);
+        } else if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Primary) {
+            let s = self.camera.dist * 0.0016;
+            let v = self.camera.view().inverse();
+            self.camera.target += (-v.transform_vector3(DVec3::X) * delta.x as f64 + v.transform_vector3(DVec3::Y) * delta.y as f64) * s;
+        }
+        if resp.hovered() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let k = (-(scroll as f64) * 0.0018).exp() / zoom as f64;
+            self.camera.dist = (self.camera.dist * k).clamp(5.0, 5000.0);
+        }
+        if ready && resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                match self.pick(rect, p).map(|h| self.entries[h.entry].id).filter(|id| *id >= TRY_ID) {
+                    Some(id) => self.tryit_click((id - TRY_ID) as usize),
+                    None => self.tryit_show_motion(None),
+                }
+            }
+        }
+        self.refresh_world();
+        {
+            let mut r = self.renderer.lock().unwrap();
+            r.view_proj = (self.camera.proj(aspect) * self.camera.view()).as_mat4();
+            r.clear = crate::theme::clear_color();
+            r.eye = self.camera.eye().as_vec3();
+        }
+        let painter = ui.painter_at(rect);
+        painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, "Try it", egui::FontId::proportional(16.0), crate::theme::accent());
+        let hint = if ready { "Click a part to see it move  ·  drag a moving part to move it yourself  ·  drag empty space to look around" } else { "Working out how your parts move…" };
+        painter.text(rect.left_top() + Vec2::new(12.0, 34.0), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(12.5), crate::theme::text_weak());
+    }
+
+    /// The panel beside the Try it view: what was found, and the controls for the part being moved.
+    fn tryit_panel(&mut self, ui: &mut egui::Ui) {
+        crate::theme::section(ui, "Try it");
+        let Some(t) = self.tryit.as_ref() else { return };
+        let Some(r) = t.report.clone() else {
+            let pct = t.progress.percent.load(std::sync::atomic::Ordering::Relaxed);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Working out how your parts move… {pct}%"));
+            });
+            ui.label(RichText::new("It takes the design apart into its separate pieces and tries moving each one.").small().weak());
+            if ui.button("Cancel").clicked() {
+                self.leave_tryit();
+            }
+            return;
+        };
+        let (cur_motion, cur_close, playing, only) = (t.motion, t.close, t.playing, t.only_selected);
+        let mut q = t.q;
+        let mut leave = false;
+        if let Some(s) = &r.skipped {
+            ui.label(s);
+            if ui.button("Back to designing").clicked() {
+                self.leave_tryit();
+            }
+            return;
+        }
+        let n = r.pieces.len();
+        ui.label(RichText::new(format!("{n} separate piece{}{}", if n == 1 { "" } else { "s" }, if only { " (selected parts only)" } else { "" })).strong());
+        if n == 1 {
+            ui.label("This is one solid piece, so nothing in it can move.");
+        }
+        // ----- problems
+        let mut show_close = None;
+        if !r.close.is_empty() {
+            let (fg, bg) = crate::theme::bad_banner();
+            egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let k = r.close.len();
+                ui.label(RichText::new(format!("✖  {k} thing{} to fix before printing", if k == 1 { "" } else { "s" })).size(16.0).strong().color(fg));
+                ui.label(RichText::new("Click one to see the spot, coloured pink.").color(fg));
+            });
+            for (i, c) in r.close.iter().enumerate() {
+                let head = if c.overlap { "In each other's way" } else if c.gap < r.stuck_gap { "Will print stuck together" } else { "May print stiff" };
+                let col = if c.overlap || c.gap < r.stuck_gap { crate::theme::error() } else { crate::theme::warn() };
+                if ui.selectable_label(cur_close == Some(i), RichText::new(format!("{} {head}", if col == crate::theme::error() { "✖" } else { "⚠" })).color(col).strong()).clicked() {
+                    show_close = Some(i);
+                }
+                ui.label(RichText::new(r.close_text(c)).small());
+            }
+        } else if n > 1 {
+            let (fg, bg) = crate::theme::ok_banner();
+            egui::Frame::new().fill(bg).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("✔  Nothing is stuck").size(16.0).strong().color(fg));
+                ui.label(RichText::new("No pieces are in each other's way or too close to print apart.").color(fg));
+            });
+        }
+        // ----- moving parts
+        ui.add_space(6.0);
+        crate::theme::section(ui, "Moving parts");
+        let mut show_motion: Option<Option<usize>> = None;
+        let mut set_playing = None;
+        if r.motions.is_empty() && n > 1 {
+            ui.label("No moving parts found.");
+            ui.label(RichText::new("Try it looks at the parts where they sit on the plate. To try gears, a lid or anything else printed apart, put the parts together first (gears on their posts, the lid on its box), then click Try it again.").small().weak());
+        }
+        for (k, m) in r.motions.iter().enumerate() {
+            let on = cur_motion == Some(k);
+            if ui.selectable_label(on, RichText::new(r.motion_title(m)).strong()).clicked() {
+                show_motion = Some(if on { None } else { Some(k) });
+            }
+            if !on {
+                continue;
+            }
+            egui::Frame::new().fill(crate::theme::accent_soft()).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(r.motion_text(m));
+                ui.add_space(4.0);
+                let unit = if m.joint.is_turn() { "°" } else { " mm" };
+                let (lo, hi) = if m.full { (0.0, 360.0) } else { (m.lo, m.hi) };
+                ui.horizontal(|ui| {
+                    if ui.button(if playing { "⏸ Pause" } else { "▶ Play" }).on_hover_text("Space").clicked() {
+                        set_playing = Some(!playing);
+                    }
+                    ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(80.0);
+                    if ui.add(egui::Slider::new(&mut q, lo..=hi).suffix(unit).fixed_decimals(if m.joint.is_turn() { 0 } else { 1 })).changed() {
+                        set_playing = Some(false);
+                    }
+                });
+                let at_end = !m.full && ((q - m.hi).abs() < 0.5 || (q - m.lo).abs() < 0.5);
+                let stop = if (q - m.hi).abs() < 0.5 { m.stop_hi.as_ref() } else { m.stop_lo.as_ref() };
+                if let (true, Some(s)) = (at_end, stop) {
+                    ui.label(RichText::new(format!("Stopped by {} (the spot is coloured orange).", r.pieces[s.piece].name)).small().color(crate::theme::warn()));
+                }
+            });
+        }
+        // ----- the rest
+        if !r.loose.is_empty() && !r.motions.is_empty() {
+            ui.add_space(6.0);
+            let mut names: Vec<&str> = r.loose.iter().take(6).map(|&i| r.pieces[i].name.as_str()).collect();
+            let more = r.loose.len().saturating_sub(names.len());
+            let extra = format!("and {more} more");
+            if more > 0 {
+                names.push(&extra);
+            }
+            ui.label(RichText::new(format!("Not joined to anything where they sit: {}.", names.join(", "))).small().weak());
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("Try it goes by the shapes and the gaps between them. It can't tell how strong, bendy or springy the print will be.").small().weak());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button(RichText::new("Back to designing").strong()).on_hover_text("Esc").clicked() {
+                leave = true;
+            }
+            if ui.button("Copy the results").on_hover_text("Copies what was found as text").clicked() {
+                ui.ctx().copy_text(r.lines().join("\n"));
+            }
+        });
+        // ----- apply what was clicked
+        if let Some(t) = self.tryit.as_mut() {
+            if (t.q - q).abs() > 1e-9 {
+                t.q = q;
+                self.geometry_dirty = true;
+            }
+            if let Some(p) = set_playing {
+                t.playing = p;
+            }
+        }
+        if let Some(m) = show_motion {
+            self.tryit_show_motion(m);
+        }
+        if let Some(c) = show_close {
+            self.tryit_show_close(c);
+        }
+        if leave {
+            self.leave_tryit();
+        }
     }
 }
 

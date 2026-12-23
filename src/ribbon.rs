@@ -24,12 +24,15 @@ pub enum Icon {
     SeeThrough,
     Preview,
     Wand,
+    TryIt,
 }
 
 pub const TILE_H: f32 = 48.0;
 
 /// One ribbon button. `on` draws it highlighted (the current tool or a view that's switched on).
 pub fn tile(ui: &mut Ui, icon: Icon, label: &str, on: bool, enabled: bool) -> Response {
+    // greyed out too when the whole ribbon section is switched off
+    let enabled = enabled && ui.is_enabled();
     let font = FontId::proportional(11.0);
     let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x);
     let size = vec2((tw + 14.0).max(46.0), TILE_H);
@@ -248,6 +251,11 @@ fn draw_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
                 let w = 0.42 - k as f32 * 0.04;
                 closed(&[(0.5 - w, *y), (0.5, y - 0.12), (0.5 + w, *y), (0.5, y + 0.12)], if k == 0 { s } else { thin });
             }
+        }
+        Icon::TryIt => {
+            // a play button: set it going
+            p.circle_stroke(r.center(), r.width() * 0.45, s);
+            fill(&[(0.4, 0.28), (0.74, 0.5), (0.4, 0.72)], c);
         }
         Icon::Wand => {
             line(&[(0.1, 0.9), (0.62, 0.38)], Stroke::new(2.4, c));

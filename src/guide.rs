@@ -18,6 +18,7 @@ pub enum Go {
     SeeThrough,
     Preview,
     Check,
+    TryIt,
     MakePrintable,
     /// open a section of the Shapes panel ("big", "my", or a section name)
     Library(&'static str),
@@ -428,6 +429,21 @@ pub const SECTIONS: &[Section] = &[
                 go: Go::Overhangs,
                 clip: None,
                 keywords: "overhang support tree",
+            },
+            Feature {
+                title: "Try it (see moving parts move)",
+                what: "See whether a design works before you print it. RoboForge takes the design apart into its separate pieces, finds the joints, and shows how far each part turns, swings or slides and what stops it. It also warns about pieces that sit so close they would print stuck together.",
+                steps: &[
+                    "Put the parts where they go: gears on their posts, the lid on its box. Print-in-place parts (hinges, chains, spinners) are ready as they are.",
+                    "Click Try it in the ribbon.",
+                    "Click a part in the Moving parts list, or in the view, to set it moving. Drag the part itself, or the slider, to move it by hand.",
+                    "Anything under 'to fix before printing' is coloured pink in the view when you click it.",
+                    "Click Back to designing (or press Esc) when you're done.",
+                ],
+                tip: "Turning one gear turns the gears it meshes with, so you can check a whole gear train. Try it goes by shapes and gaps only: it can't tell how strong or springy the print will be.",
+                go: Go::TryIt,
+                clip: Some("try-it"),
+                keywords: "try test simulate simulation move moving motion mechanism gear hinge joint swing spin slide works stuck fused clearance gap animate",
             },
             Feature {
                 title: "Print preview",
